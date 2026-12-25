@@ -52,6 +52,29 @@ an asset that names no object in the bucket listing. It then:
   summaries, and writes every README and AGENTS.md below the root from
   `tools/docs.py`, with the counts computed and a claim check beside each.
 
+## Items by instrument mode
+
+The check that portolan-data issue 166 asks for: a DuckDB query over the
+item indexes counts items by `sar:instrument_mode` (`NULL` is the Tenerife
+pair products, which have no mode). Run on the build, 25 December 2026:
+
+```sql
+SELECT "sar:instrument_mode" AS mode, count(*) AS items
+FROM read_parquet('build/catalog/*/*/items.parquet', union_by_name = true)
+GROUP BY ALL ORDER BY items DESC;
+```
+
+```text
+┌───────────┬───────┐
+│   mode    │ items │
+├───────────┼───────┤
+│ spotlight │   545 │
+│ stripmap  │   142 │
+│ scan      │    41 │
+│ NULL      │    18 │
+└───────────┴───────┘
+```
+
 ## Layout
 
 | Path | Tracked | What |

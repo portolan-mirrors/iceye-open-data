@@ -9,7 +9,11 @@ of its last overview, every scene's quicklook (`qlk-cog`, an 8-bit preview
 of the GRD, georeferenced with ground control points) is warped to Web
 Mercator at the collection's pixel size (site_config.OVERVIEW_M), with 0 as
 nodata. The warped scenes are mosaicked oldest first, so the newest scene is
-on top, into an 8-bit grey and alpha COG covering the scenes' extent.
+on top, into an 8-bit RGBA COG (the grey value in all three colour bands)
+covering the scenes' extent, with each band's statistics embedded. GDAL
+3.8's own statistics of an alpha-masked mosaic are wrong (a 1.2 standard
+deviation where the data has 44, and 100 % valid), so they are computed
+here and written into the VRT the COG is copied from.
 
 The result is build/overviews/<collection>.tif, with a sidecar JSON that
 records the digest of the scenes it was built from, so tools/build_indexes.py
@@ -122,6 +126,10 @@ def build(cid: str, digest: str, workers: int) -> None:
         if max(w, h) > MAX_SIDE:
             raise SystemExit(f"{cid}: the mosaic is {w} x {h} pixels; raise "
                              f"OVERVIEW_M[{cid!r}] in tools/site_config.py")
+        rgba = Path(tmp) / "rgba.vrt"
+        run(["gdal_translate", "-q", "-of", "VRT", "-b", "1", "-b", "1", "-b", "1",
+             "-b", "2", "-colorinterp", "red,green,blue,alpha", str(vrt), str(rgba)])
+        embed_statistics(rgba, *statistics(vrt))
         OVERVIEWS.mkdir(parents=True, exist_ok=True)
         tif = OVERVIEWS / f"{cid}.tif"
         # Written beside the target, so the rename is atomic on one device.
@@ -130,11 +138,70 @@ def build(cid: str, digest: str, workers: int) -> None:
              "-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=2",
              "-co", "BLOCKSIZE=512", "-co", "SPARSE_OK=TRUE",
              "-co", "RESAMPLING=AVERAGE", "-co", "OVERVIEWS=IGNORE_EXISTING",
-             str(vrt), str(tmp_tif)])
+             str(rgba), str(tmp_tif)])
         os.replace(tmp_tif, tif)
     write_sidecar(cid, digest, pixel_m, scenes)
     print(f"{cid}: {len(scenes)} quicklooks, {w} x {h} px, "
           f"{tif.stat().st_size / 1e6:.1f} MB")
+
+
+def summarize(n: int, total: float, squares: float, lo: float, hi: float,
+              valid_percent: float) -> dict[str, str]:
+    mean = float(total) / n
+    std = float(max(float(squares) / n - mean * mean, 0.0) ** 0.5)
+    lo, hi = float(lo), float(hi)
+    return {"STATISTICS_MINIMUM": f"{lo:g}", "STATISTICS_MAXIMUM": f"{hi:g}",
+            "STATISTICS_MEAN": repr(mean), "STATISTICS_STDDEV": repr(std),
+            "STATISTICS_VALID_PERCENT": f"{valid_percent:.6g}"}
+
+
+def statistics(vrt: Path) -> tuple[dict, dict]:
+    """Exact statistics of the grey band over the pixels the alpha band
+    marks valid, and of the alpha band over every pixel, read block by
+    block (the mosaic is mostly empty)."""
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+    n = total = squares = 0.0
+    lo, hi = 255.0, 0.0
+    alpha_sum = alpha_sq = 0.0
+    step = 4096
+    with rasterio.open(vrt) as src:
+        pixels = src.width * src.height
+        for row in range(0, src.height, step):
+            for col in range(0, src.width, step):
+                w = Window(col, row, min(step, src.width - col), min(step, src.height - row))
+                a = src.read(2, window=w)
+                if not a.any():
+                    continue
+                g = src.read(1, window=w)[a > 0].astype(np.float64)
+                n += g.size
+                total += g.sum()
+                squares += (g * g).sum()
+                lo, hi = min(lo, g.min()), max(hi, g.max())
+                af = a.astype(np.float64)
+                alpha_sum += af.sum()
+                alpha_sq += (af * af).sum()
+    if not n:
+        raise SystemExit(f"{vrt}: the mosaic holds no valid pixel")
+    grey = summarize(int(n), total, squares, lo, hi, 100 * n / pixels)
+    alpha = summarize(pixels, alpha_sum, alpha_sq, 0.0, 255.0, 100.0)
+    return grey, alpha
+
+
+def embed_statistics(vrt: Path, grey: dict, alpha: dict) -> None:
+    """Write STATISTICS_* metadata into each band of an RGBA VRT;
+    gdal_translate copies it into the COG."""
+    import re
+    text = vrt.read_text()
+    bands = re.findall(r"<VRTRasterBand [^>]*>", text)
+    if len(bands) != 4:
+        raise SystemExit(f"{vrt}: expected 4 bands, found {len(bands)}")
+    for i, tag in enumerate(bands):
+        stats = alpha if i == 3 else grey
+        md = "<Metadata>" + "".join(f'<MDI key="{k}">{v}</MDI>' for k, v in stats.items()) + "</Metadata>"
+        text = text.replace(tag, tag + md, 1)
+    vrt.write_text(text)
 
 
 def write_sidecar(cid: str, digest: str, pixel_m: int, scenes: list[dict]) -> None:
