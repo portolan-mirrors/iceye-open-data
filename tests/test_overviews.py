@@ -54,10 +54,12 @@ with tempfile.TemporaryDirectory() as tmp:
     alpha[0:2, 0:2] = 255
     alpha[5:7, 3:5] = 255
     alpha[3, 4] = 255
-    with rasterio.open(path, "w", driver="GTiff", width=5, height=7, count=2,
+    # The mosaic is RGBA: equal grey colour bands, alpha in band 4.
+    with rasterio.open(path, "w", driver="GTiff", width=5, height=7, count=4,
                        dtype="uint8") as dst:
-        dst.write(grey, 1)
-        dst.write(alpha, 2)
+        for b in (1, 2, 3):
+            dst.write(grey, b)
+        dst.write(alpha, 4)
     g, a = ov.statistics(path, step=3)
     valid = grey[alpha > 0].astype(float)
     check(abs(float(g["STATISTICS_MEAN"]) - valid.mean()) < 1e-9, f"masked mean: {g}")

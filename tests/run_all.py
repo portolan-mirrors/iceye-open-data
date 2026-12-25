@@ -19,6 +19,7 @@ TESTS = [
     "test_cog_check.py",
     "test_thumb_frame.py",
     "test_overviews.py",
+    "test_visuals.py",
     "test_query_fences.py",
     "test_publish.py",
     "test_item_indexes.py",

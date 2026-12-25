@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Render each collection's thumbnail with the portolan-thumbnails skill and
+# (the Spot and Dwell collections excepted: tools/contact_sheet.py draws
+# theirs)
 # copy it to catalog/<group>/<collection>/thumbnail.png, which git tracks.
 #
 #   tools/thumbnails.sh
@@ -23,7 +25,8 @@ export WORK="${WORK:-$ROOT/build/thumbs}"
 paths=$("$PY" -c "
 import sys; sys.path.insert(0, '$ROOT/tools')
 import site_config as cfg
-print(' '.join(cfg.collection_path(c) for c in cfg.COLLECTIONS))")
+print(' '.join(cfg.collection_path(c) for c in cfg.COLLECTIONS
+               if c not in cfg.CONTACT_SHEETS))")
 
 placeholder=false
 for rel in $paths; do

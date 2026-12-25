@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Build each collection's overview COG from ICEYE's quicklooks.
+"""Build each collection's overview COG from its scenes' visuals.
 
     python3 tools/overviews.py            # collections whose items changed
     python3 tools/overviews.py --force    # all of them
 
 Run after tools/build.py. For each collection whose items differ from those
-of its last overview, every scene's quicklook (`qlk-cog`, an 8-bit preview
-of the GRD, georeferenced with ground control points) is warped to Web
-Mercator at the collection's pixel size (site_config.OVERVIEW_M), with 0 as
-nodata. The warped scenes are mosaicked oldest first, so the newest scene is
-on top, into an 8-bit RGBA COG (the grey value in all three colour bands)
-covering the scenes' extent, with each band's statistics embedded. GDAL
+of its last overview, every scene's `visual` (tools/visuals.py: the GRD as
+beta0 dB in the collection's fixed range, 8-bit RGBA in Web Mercator) is
+resampled to the collection's pixel size (site_config.OVERVIEW_M),
+averaging, from its internal overviews. The scenes are mosaicked oldest
+first, so the newest scene is on top, into an 8-bit RGBA COG (the grey
+value in all three colour bands) covering the scenes' extent, with each
+band's statistics embedded. ICEYE's quicklooks are not used: each is
+stretched on its own, so neighbouring scenes would not match. GDAL
 3.8's own statistics of an alpha-masked mosaic are wrong (a 1.2 standard
 deviation where the data has 44, and 100 % valid), so they are computed
 here and written into the VRT the COG is copied from.
@@ -19,8 +21,10 @@ The result is build/overviews/<collection>.tif, with a sidecar JSON that
 records the digest of the scenes it was built from, so tools/build_indexes.py
 publishes an overview only for the items it shows. A collection whose items
 did not change (build/sync-collections.json) and has no local overview, as
-on a fresh CI runner, reuses the published one after checking its bytes. The quicklooks are read
-anonymously over HTTPS, a few MB each. Needs GDAL on PATH.
+on a fresh CI runner, reuses the published one after checking its bytes
+and that it was drawn by this method. A visual rendered on this machine is
+read from build/visuals/; any other from its published URL, a few hundred
+kB of its overviews each. Needs GDAL on PATH.
 """
 from __future__ import annotations
 
@@ -40,13 +44,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import site_config as cfg  # noqa: E402
-from build_indexes import OUT, load_items  # noqa: E402
+from build_indexes import OUT, load_items, overview_title  # noqa: E402
 
 OVERVIEWS = ROOT / "build" / "overviews"
 CHANGES = ROOT / "build" / "sync-collections.json"
+VISUALS = ROOT / "build" / "visuals"
 # A sparse COG keeps one offset per tile even where it holds no data, so cap
-# the mosaic size: 80,000 pixels a side is about 25,000 tiles of 512.
-MAX_SIDE = 80_000
+# the mosaic size: 450,000 pixels a side is at most about 770,000 tiles of
+# 512, 6 MB of offsets, which a COG reader fetches only in part.
+MAX_SIDE = 450_000
 
 GDAL_ENV = {
     "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
@@ -64,30 +70,27 @@ def run(cmd: list[str]) -> None:
         raise RuntimeError(f"{cmd[0]} failed: {proc.stderr.strip()[-800:]}")
 
 
-def warp(qlk_url: str, out: Path, pixel_m: int) -> None:
-    """Warp one quicklook to Web Mercator at pixel_m, in two steps.
-
-    First a thin-plate spline through its ground control points to
-    longitude and latitude, as a VRT (nothing is computed yet): GDAL's
-    default polynomial fit fails on some scenes near the antimeridian
-    ("Invalid longitude"), and a spline straight to Web Mercator crashed
-    GDAL 3.8 on one. Then a plain reprojection of that VRT."""
-    geo = out.with_suffix(".geo.vrt")
-    run(["gdalwarp", "-q", "-overwrite", "-tps", "-t_srs", "EPSG:4326",
-         "-of", "VRT", f"/vsicurl/{qlk_url}", str(geo)])
+def warp(src: str, out: Path, pixel_m: int) -> None:
+    """Resample one scene's RGBA visual (Web Mercator already) to pixel_m on
+    the collection's grid, averaging. GDAL reads the visual's internal
+    overview nearest the target, so only a few hundred kB are fetched."""
     run(["gdalwarp", "-q", "-overwrite", "-t_srs", "EPSG:3857",
          "-tr", str(pixel_m), str(pixel_m), "-tap", "-r", "average",
-         "-srcnodata", "0", "-dstalpha", "-ot", "Byte",
-         "-co", "COMPRESS=DEFLATE", "-co", "TILED=YES", str(geo), str(out)])
-    # The quicklooks carry a per-scene band offset, and gdalbuildvrt skips
-    # every file whose offset differs from the first one's. The overview
-    # shows the stored 8-bit values, so drop the offset and scale.
-    run(["gdal_edit.py", "-scale", "1", "-offset", "0", str(out)])
+         "-srcalpha", "-dstalpha", "-ot", "Byte",
+         "-co", "COMPRESS=DEFLATE", "-co", "TILED=YES", src, str(out)])
+
+
+def visual_source(item: dict) -> str:
+    """The local visual when this machine rendered it, else its URL."""
+    local = VISUALS / f"{item['id']}.tif"
+    if local.exists():
+        return str(local)
+    return f"/vsicurl/{item['assets']['visual']['href']}"
 
 
 def scenes_of(cid: str) -> list[dict]:
     items = [it for _, it in load_items(OUT / cfg.collection_path(cid))]
-    scenes = [it for it in items if "qlk-cog" in it["assets"]]
+    scenes = [it for it in items if "visual" in it["assets"]]
     return sorted(scenes, key=lambda it: (it["properties"]["datetime"], it["id"]))
 
 
@@ -101,14 +104,13 @@ def interval(items: list[dict]) -> tuple[str, str]:
 def build(cid: str, digest: str, workers: int) -> None:
     scenes = scenes_of(cid)
     if not scenes:
-        print(f"{cid}: no quicklooks, no overview")
+        print(f"{cid}: no scene visuals, no overview")
         return
     pixel_m = cfg.OVERVIEW_M[cid]
     with tempfile.TemporaryDirectory() as tmp:
         parts = [Path(tmp) / f"{i:05d}.tif" for i in range(len(scenes))]
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(lambda pair: warp(pair[0]["assets"]["qlk-cog"]["href"],
-                                            pair[1], pixel_m),
+            list(pool.map(lambda pair: warp(visual_source(pair[0]), pair[1], pixel_m),
                           zip(scenes, parts)))
         vrt = Path(tmp) / "mosaic.vrt"
         # gdalbuildvrt draws later files over earlier ones: newest on top.
@@ -121,14 +123,14 @@ def build(cid: str, digest: str, workers: int) -> None:
         # "files" lists the VRT and then every source it kept.
         if set(info["files"][1:]) != set(map(str, parts)):
             raise SystemExit(f"{cid}: the mosaic holds {len(info['files']) - 1} "
-                             f"of {len(parts)} warped quicklooks")
+                             f"of {len(parts)} warped scenes")
         w, h = info["size"]
         if max(w, h) > MAX_SIDE:
             raise SystemExit(f"{cid}: the mosaic is {w} x {h} pixels; raise "
                              f"OVERVIEW_M[{cid!r}] in tools/site_config.py")
         rgba = Path(tmp) / "rgba.vrt"
-        run(["gdal_translate", "-q", "-of", "VRT", "-b", "1", "-b", "1", "-b", "1",
-             "-b", "2", "-colorinterp", "red,green,blue,alpha", str(vrt), str(rgba)])
+        run(["gdal_translate", "-q", "-of", "VRT", "-b", "1", "-b", "2", "-b", "3",
+             "-b", "4", "-colorinterp", "red,green,blue,alpha", str(vrt), str(rgba)])
         embed_statistics(rgba, *statistics(vrt))
         OVERVIEWS.mkdir(parents=True, exist_ok=True)
         tif = OVERVIEWS / f"{cid}.tif"
@@ -141,7 +143,7 @@ def build(cid: str, digest: str, workers: int) -> None:
              str(rgba), str(tmp_tif)])
         os.replace(tmp_tif, tif)
     write_sidecar(cid, digest, pixel_m, scenes)
-    print(f"{cid}: {len(scenes)} quicklooks, {w} x {h} px, "
+    print(f"{cid}: {len(scenes)} scenes, {w} x {h} px, "
           f"{tif.stat().st_size / 1e6:.1f} MB")
 
 
@@ -156,9 +158,10 @@ def summarize(n: int, total: float, squares: float, lo: float, hi: float,
 
 
 def statistics(vrt: Path, step: int = 4096) -> tuple[dict, dict]:
-    """Exact statistics of the grey band over the pixels the alpha band
-    marks valid, and of the alpha band over every pixel, read block by
-    block (the mosaic is mostly empty)."""
+    """Exact statistics of the grey band (band 1; the colour bands are
+    equal) over the pixels the alpha band (band 4) marks valid, and of the
+    alpha band over every pixel, read block by block (the mosaic is mostly
+    empty)."""
     import numpy as np
     import rasterio
     from rasterio.windows import Window
@@ -170,7 +173,7 @@ def statistics(vrt: Path, step: int = 4096) -> tuple[dict, dict]:
         for row in range(0, src.height, step):
             for col in range(0, src.width, step):
                 w = Window(col, row, min(step, src.width - col), min(step, src.height - row))
-                a = src.read(2, window=w)
+                a = src.read(4, window=w)
                 if not a.any():
                     continue
                 g = src.read(1, window=w)[a > 0].astype(np.float64)
@@ -219,8 +222,9 @@ def fetch_published(cid: str, digest: str) -> bool:
     try:
         with urllib.request.urlopen(f"{base}/collection.json", timeout=60) as r:
             asset = json.loads(r.read())["assets"].get("overview")
-        # Built at another pixel size: tools/site_config.py changed it.
-        if asset is None or asset.get("gsd") != cfg.OVERVIEW_M[cid]:
+        # Built at another pixel size or by another method: rebuild it.
+        if asset is None or asset.get("gsd") != cfg.OVERVIEW_M[cid] \
+                or asset.get("title") != overview_title(cfg.OVERVIEW_M[cid]):
             return False
         with urllib.request.urlopen(f"{base}/overview.tif", timeout=300) as r:
             data = r.read()

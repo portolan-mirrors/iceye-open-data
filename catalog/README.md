@@ -19,7 +19,8 @@ SLC (complex slant-range image, for interferometry) on most scenes, the
 CSI and VID sub-aperture products on Dwell and most Spot scenes, and a
 quicklook. The files
 stay in ICEYE's bucket and are linked in place; this mirror adds checksums,
-item indexes in GeoParquet, footprint tiles, overviews and documentation.
+item indexes in GeoParquet, footprint tiles, overviews and documentation,
+and one map-ready image per scene (`visual`, below).
 Agents and scripts start at the [agent guide](AGENTS.md).
 
 ## Collections
@@ -47,6 +48,7 @@ defines the products. The asset keys are the ones ICEYE's items use.
 | CSI, Colorized Sub-aperture Image | `csi-cog` | RGB composite of 13 colored sub-aperture images; motion and material show as color. On Dwell, Spot, Spot Precise and most Spot Fine scenes. |
 | VID, SAR video | `vid-cog`, `vid-mp4` | 25 sub-aperture frames, as a 25-band COG and an MP4. Same scenes as CSI. |
 | QLK, quicklook | `qlk-cog`, `qlk-kml` | Reduced-resolution 8-bit preview of the GRD. |
+| Map image (this mirror's) | `visual` | The GRD as calibrated beta0 in dB, warped to Web Mercator, 8-bit RGBA, at most 2,048 pixels a side. Derived by this mirror and hosted with the catalog, because ICEYE's rasters carry ground control points and no geotransform, which web maps cannot draw. For display, not for measurement. |
 | Metadata | `grd-json`, `slc-json`, ... | ICEYE's JSON metadata for each product: acquisition, orbit and processing values; the SLC's also carries an RPC model. |
 | CPHD, SICD, SIDD | `cphd`, `sicd`, `sidd` | Phase history and NGA-format complex and detected images, on a few scenes. |
 | Pair products | `coherence`, `interferogram`, `cca`, `ccc-*`, `mtc` | Tenerife stack only: interferometric and change products from two or three scenes. |

@@ -10,7 +10,9 @@ build/catalog/ it writes:
   with absolute links. The item JSON stays normative; the build checks one
   row per item.
 - footprints.pmtiles: one polygon and one centre point per item, in the
-  layers "scenes" and "scene_centres", which the styles read.
+  layers "scenes" and "scene_centres", which the styles read. It is a
+  collection asset (`footprints`) as well as a `pmtiles` link, because a
+  browser draws assets, not links.
 - overview.tif: copied from build/overviews/ when tools/overviews.py built
   it from the same items, and declared as the collection's overview asset.
 
@@ -148,7 +150,50 @@ def write_footprints(cdir: Path, items: list[tuple[Path, dict]]) -> int:
             "-L", f"scenes:{polys.name}", "-L", f"scene_centres:{points.name}",
         ], check=True, cwd=tmp)
         shutil.move(Path(tmp) / "footprints.pmtiles", cdir / "footprints.pmtiles")
+    write_footprints_parquet(cdir, [poly for poly, _ in feats])
     return len(feats)
+
+
+def write_footprints_parquet(cdir: Path, polys: list[dict]) -> None:
+    """footprints.parquet: the GeoParquet the PMTiles' `scenes` layer is cut
+    from, one polygon per scene with the same properties. A PMTiles asset
+    must name the GeoParquet it renders (PORTO-FMT-062, rashid PTL-AST-009);
+    items.parquet is the item index, not the rendered layer."""
+    import geopandas as gpd
+    gdf = gpd.GeoDataFrame.from_features(polys, crs="EPSG:4326")
+    gdf.to_parquet(cdir / "footprints.parquet", index=False, compression="zstd",
+                   write_covering_bbox=True)
+
+
+def overview_title(pixel_m: int) -> str:
+    """The overview asset's title. tools/overviews.py compares a published
+    overview's title with it, so a mosaic drawn by an earlier method is not
+    reused."""
+    return f"Overview mosaic of the scenes, beta0 dB ({pixel_m} m)"
+
+
+def add_footprints_asset(coll: dict) -> None:
+    """Declare footprints.pmtiles as an asset, beside its pmtiles link."""
+    coll["assets"]["footprints"] = {
+        "href": "./footprints.pmtiles",
+        "type": "application/vnd.pmtiles",
+        "title": "Scene footprints and centres (PMTiles)",
+        "description": (
+            "Vector tiles, zoom 0 to 12: one polygon per scene in the layer "
+            "`scenes` and its centre point in `scene_centres`, with the "
+            "properties the styles colour by. The styles read them."),
+        "roles": ["visual"],
+    }
+    coll["assets"]["footprints-parquet"] = {
+        "href": "./footprints.parquet",
+        "type": "application/vnd.apache.parquet",
+        "title": "Scene footprints (GeoParquet)",
+        "description": (
+            "One polygon per scene with the properties the styles colour by: the "
+            "GeoParquet the `scenes` layer of footprints.pmtiles is cut from. For "
+            "every item field, query items.parquet."),
+        "roles": ["data"],
+    }
 
 
 def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
@@ -167,14 +212,16 @@ def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
     coll["assets"]["overview"] = {
         "href": "./overview.tif",
         "type": cfg.COG_TYPE,
-        "title": f"Overview mosaic of the quicklooks ({info['pixel_m']} m)",
+        "title": overview_title(info["pixel_m"]),
         "description": (
-            f"The {info['scenes']} scenes' quicklooks (QLK) warped to Web "
-            f"Mercator at {info['pixel_m']} m per pixel and mosaicked, "
-            "newest on top, as 8-bit RGBA: the grey value in the red, green "
-            "and blue bands, transparency in the fourth. A whole-extent "
-            "preview: a 5 km scene is a few pixels at world scale. Read one "
-            "scene's GRD for detail."),
+            f"The {info['scenes']} scenes' visuals (calibrated beta0 in dB, "
+            "stretched over the collection's fixed range, so scenes meet "
+            f"without a brightness step) averaged to {info['pixel_m']} m Web "
+            "Mercator pixels and mosaicked, newest on top, as 8-bit RGBA: "
+            "the grey value in the red, green and blue bands, transparency "
+            "in the fourth. A sparse COG over the scenes' whole extent. Each "
+            "item's `visual` asset is the scene at full display resolution; "
+            "its GRD is the data."),
         "roles": ["visual", "overview"],
         "gsd": info["pixel_m"],
         "start_datetime": info["start_datetime"],
@@ -213,6 +260,7 @@ def main() -> int:
                              f"made {changes[cid]['items']}")
         describe_table(coll, write_items_parquet(cdir, items))
         write_footprints(cdir, items)
+        add_footprints_asset(coll)
         add_overview(cdir, coll, changes[cid]["overview_digest"])
         stamp_assets(cdir, coll)
         path.write_text(json.dumps(coll, indent=2, ensure_ascii=False) + "\n")

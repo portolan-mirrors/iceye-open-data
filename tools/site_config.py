@@ -159,14 +159,74 @@ COLLECTIONS: dict[str, dict] = {
     },
 }
 
+# Each collection's overview mosaic (tools/overviews.py): its scenes'
+# visuals at this Web Mercator pixel, in metres. A Spot or Dwell scene is
+# about 5 km, so 100 m draws it 50 or more pixels wide. The collections are
+# scattered over the world, so the mosaics are sparse COGs of up to about
+# 400,000 pixels a side: GDAL writes no bytes for an empty tile, and a COG
+# reader fetches only the tile offsets it needs. GDAL still visits every
+# pixel to build one (about 4 minutes for 50 gigapixels here), which is what
+# keeps the pixel from being finer.
 OVERVIEW_M = {
-    "iceye-sar-spot": 600, "iceye-sar-spot-fine": 600,
-    "iceye-sar-spot-precise": 600, "iceye-sar-spot-extended-area": 600,
-    "iceye-sar-dwell": 600, "iceye-sar-dwell-fine": 600,
-    "iceye-sar-dwell-precise": 600, "iceye-sar-stripmap": 600,
-    "iceye-sar-scan": 1200, "iceye-sar-scan-wide": 2400,
+    "iceye-sar-spot": 100, "iceye-sar-spot-fine": 100,
+    "iceye-sar-spot-precise": 100, "iceye-sar-spot-extended-area": 100,
+    "iceye-sar-dwell": 100, "iceye-sar-dwell-fine": 100,
+    "iceye-sar-dwell-precise": 100, "iceye-sar-stripmap": 200,
+    "iceye-sar-scan": 400, "iceye-sar-scan-wide": 800,
     "iceye-sar-stack-tenerife": 20,
 }
+OVERVIEW_METHOD = "visuals-average-v1"
+# Collections whose thumbnail is a contact sheet of six scenes
+# (tools/contact_sheet.py) rather than a footprint map (tools/thumbnails.sh).
+CONTACT_SHEETS = (
+    "iceye-sar-spot", "iceye-sar-spot-fine", "iceye-sar-spot-precise",
+    "iceye-sar-spot-extended-area", "iceye-sar-dwell", "iceye-sar-dwell-fine",
+    "iceye-sar-dwell-precise",
+)
+
+# Each scene's `visual` asset (tools/visuals.py) is its GRD as beta0 dB,
+# warped to Web Mercator, at most VISUAL_MAX_SIDE pixels a side.
+VISUAL_MAX_SIDE = 2048
+# The beta0 dB range each collection's scenes are stretched to, and the
+# collection mosaics with them. One fixed range per collection, so scenes
+# of one mode meet without a brightness step (ICEYE's quicklooks are
+# stretched scene by scene). Chosen from the p2 and p98 of beta0 dB over
+# the collection's scenes: about the median scene p2 and p98, widened
+# by 1 dB (`tools/visuals.py --measure <collection>`).
+VISUAL_DB = {
+    "iceye-sar-spot": (-12.0, 2.5), "iceye-sar-spot-fine": (-8.0, 4.5),
+    "iceye-sar-spot-precise": (-4.5, 7.0),
+    "iceye-sar-spot-extended-area": (-16.5, -4.5),
+    "iceye-sar-dwell": (-11.5, 1.0), "iceye-sar-dwell-fine": (-7.5, 4.0),
+    "iceye-sar-dwell-precise": (-4.5, 8.0), "iceye-sar-stripmap": (-10.0, 4.0),
+    "iceye-sar-scan": (-16.0, 1.0), "iceye-sar-scan-wide": (-16.5, 4.0),
+    "iceye-sar-stack-tenerife": (-14.0, 1.0),
+}
+# A scene whose calibration sits far from its mode's (a few report a median
+# beta0 above +15 dB) would clip to white or black in the fixed range. When
+# more than this share of its valid pixels clip, it is stretched over its
+# own p2-p98 instead, and the table records the range used.
+VISUAL_MAX_CLIPPED = 0.25
+# The rendering method. Change it when tools/visuals.py draws differently,
+# so every scene is drawn again.
+VISUAL_METHOD = "grd-beta0-db-tps-average-v1"
+PROJ_EXT = "https://stac-extensions.github.io/projection/v2.0.0/schema.json"
+
+
+def visual_version(cid: str) -> str:
+    """What a scene's visual depends on besides the GRD's bytes: the method,
+    the collection's dB range, the clipping limit and the size cap."""
+    import hashlib
+    import json
+    lo, hi = VISUAL_DB[cid]
+    return hashlib.sha256(json.dumps(
+        [VISUAL_METHOD, lo, hi, VISUAL_MAX_CLIPPED, VISUAL_MAX_SIDE]).encode()).hexdigest()[:16]
+
+
+def visual_href(iid: str) -> str:
+    """Where a scene's visual is published. One flat folder, so the URL does
+    not depend on the item's collection or date."""
+    return f"{PUBLIC_BASE}/visuals/{iid}.tif"
 
 # The product files of a scene item, by upstream asset key. Title and
 # description are this mirror's, from ICEYE's data-product page

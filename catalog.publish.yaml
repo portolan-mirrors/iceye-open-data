@@ -5,7 +5,7 @@
 #
 # This repository publishes build/catalog/, which tools/build.py generates
 # from catalog/ (tracked metadata and docs) and ICEYE's STAC. The derived
-# files in build/catalog/ (items.parquet, footprints.pmtiles, overview.tif,
+# files in build/catalog/ (items.parquet, footprints.pmtiles and .parquet, overview.tif, visuals/,
 # the checksum and COG tables) are small and publish with the metadata.
 
 # The S3 URI uploads are written to: the real bucket behind Source

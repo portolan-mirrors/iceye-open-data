@@ -270,7 +270,8 @@ def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
         lim.append("ICEYE does not document this mode's scene size or resolution.")
     lim.append("The GRD has ground control points, not a geotransform: warp "
                "it before overlaying it on a map (catalog agent guide, "
-               "coordinate reference systems).")
+               "coordinate reference systems). Each scene's `visual` asset is "
+               "this mirror's warped, map-ready image of it, for display only.")
     lim.append("Limitations shared by every mode, the license (CC BY 4.0, "
                "attribution to ICEYE) and the provenance: "
                f"[group README]({group_link(cid, 'README.md')}). The item-index "

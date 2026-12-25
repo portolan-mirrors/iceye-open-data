@@ -16,7 +16,8 @@ upstream changed, and the run stops there, having downloaded nothing.
 1. tools/fetch_upstream.py: the STAC JSON that changed, and the listing;
 2. tools/checksums.py: sha256 of the new and replaced files only, refusing
    to start a first hash of the archive on a runner (`--max-tb`);
-3. tools/cog_check.py: COG validation of the new and replaced GeoTIFFs;
+3. tools/cog_check.py: COG validation of the new and replaced GeoTIFFs,
+   and tools/visuals.py: a map image of each new or replaced GRD;
 4. tools/build.py: the catalog. It hashes each collection's items and
    compares the hash with the state, so it knows which collections changed
    (build/sync-collections.json). An unchanged collection keeps its
@@ -49,7 +50,8 @@ STATE = ROOT / "sync" / "state.json"
 CHANGES = ROOT / "build" / "sync-collections.json"
 BUILD_REPORT = ROOT / "build" / "build-report.json"
 REPORT = ROOT / "build" / "sync-report.json"
-TABLES = (ROOT / "sources" / "checksums.parquet", ROOT / "sources" / "cogs.parquet")
+TABLES = (ROOT / "sources" / "checksums.parquet", ROOT / "sources" / "cogs.parquet",
+          ROOT / "sources" / "visuals.parquet")
 # A runner must never start the first hash of the archive (7.3 TB, hours).
 # That bootstrap is done by hand in us-west-2 (README.md).
 MAX_TB = 2
@@ -142,6 +144,9 @@ def prepare(args) -> int:
     run([py, "tools/fetch_upstream.py"])
     run([py, "tools/checksums.py", "--max-tb", str(MAX_TB)])
     run([py, "tools/cog_check.py"])
+    # Draws only new or replaced scenes, and scenes of a collection whose
+    # rendering settings changed (tools/visuals.py).
+    run([py, "tools/visuals.py"])
     run([py, "tools/build.py"])
     changes = json.loads(CHANGES.read_text())
     built = json.loads(BUILD_REPORT.read_text())

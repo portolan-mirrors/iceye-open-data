@@ -4,6 +4,7 @@
     python3 tools/fetch_upstream.py   # sources/upstream/, sources/listing.json
     python3 tools/checksums.py        # sources/checksums.parquet (sha256)
     python3 tools/cog_check.py        # sources/cogs.parquet (COG validation)
+    python3 tools/visuals.py          # sources/visuals.parquet, build/visuals/
     python3 tools/build.py            # build/catalog/: STAC JSON and docs
     python3 tools/overviews.py        # build/overviews/: overview COGs
     python3 tools/build_indexes.py    # items.parquet, footprints.pmtiles
@@ -54,6 +55,8 @@ LISTING = SOURCES / "listing.json"
 FETCHED = SOURCES / "fetched_at.txt"
 CHECKSUM_TABLE = SOURCES / "checksums.parquet"
 COG_TABLE = SOURCES / "cogs.parquet"
+VISUAL_TABLE = SOURCES / "visuals.parquet"
+VISUALS = ROOT / "build" / "visuals"
 TRACKED = ROOT / "catalog"
 OUT = ROOT / "build" / "catalog"
 REPORT = ROOT / "build" / "build-report.json"
@@ -137,6 +140,60 @@ def read_tables() -> tuple[dict, dict]:
         for r in pq.read_table(COG_TABLE).to_pylist():
             cogs[r["key"]] = (r["etag"], r["is_cog"])
     return sums, cogs
+
+
+def read_visuals() -> dict[str, dict]:
+    """Rows of sources/visuals.parquet by item id (tools/visuals.py), or an
+    empty map when the table is missing or pyarrow is not installed."""
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        return {}
+    if not VISUAL_TABLE.exists():
+        return {}
+    return {r["id"]: r for r in pq.read_table(VISUAL_TABLE).to_pylist()}
+
+
+def visual_asset(cid: str, item: dict, listing: dict[str, dict],
+                 visuals: dict[str, dict]) -> dict | None:
+    """The scene's `visual` asset, when tools/visuals.py rendered it from
+    the GRD now listed, with the collection's current settings."""
+    grd = item["assets"].get("grd-cog")
+    row = visuals.get(item["id"])
+    if grd is None or row is None:
+        return None
+    key = upstream_key(grd["href"])
+    obj = listing.get(key or "")
+    if obj is None or row["key"] != key or row["etag"] != obj["etag"] \
+            or row["version"] != cfg.visual_version(cid) or row["collection"] != cid:
+        return None
+    if row["stretch"] == "scene":
+        how = (f"this scene's own p2 to p98 ({row['db_lo']:g} to {row['db_hi']:g} dB), "
+               "because more than a quarter of its pixels fall outside the "
+               "collection's range")
+    else:
+        how = f"the collection's fixed range, {row['db_lo']:g} to {row['db_hi']:g} dB"
+    return {
+        "href": cfg.visual_href(item["id"]),
+        "type": cfg.COG_TYPE,
+        "title": "Map image (beta0 dB, Web Mercator)",
+        "description": (
+            "Derived by this mirror from the GRD, for display, not for "
+            "measurement: calibrated beta0 (iceye:calibration_factor times "
+            "the squared amplitude), warped by thin-plate spline through the "
+            "GRD's ground control points to Web Mercator, averaging power, "
+            f"then in dB stretched over {how}, as 8-bit RGBA (grey in the "
+            "colour bands, transparency in the fourth). ICEYE's own rasters "
+            "have ground control points and no geotransform, which web maps "
+            "that read COGs directly cannot draw."),
+        "roles": ["visual"],
+        "gsd": row["gsd"],
+        "proj:code": "EPSG:3857",
+        "proj:shape": [row["height"], row["width"]],
+        "bands": [{"name": n, "data_type": "uint8"} for n in ("red", "green", "blue", "alpha")],
+        "file:size": row["size"],
+        "file:checksum": "1220" + row["sha256"],
+    }
 
 
 def item_ids(coll: dict, ckey: str) -> set[str]:
@@ -372,7 +429,8 @@ def utc(t: str, iid: str) -> str:
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper) -> dict:
+def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper,
+                   visual: dict | None = None) -> dict:
     p = dict(item["properties"])
     for f in TIME_FIELDS:
         if isinstance(p.get(f), str):
@@ -402,6 +460,10 @@ def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper) -> dict:
             fixed.append(nb)
         assets["grd-cog"]["bands"] = fixed
         exts.append(cfg.RASTER_EXT)
+    if visual is not None:
+        assets["visual"] = visual
+        if cfg.PROJ_EXT not in exts:
+            exts.append(cfg.PROJ_EXT)
     if any(k.startswith("sar:") for a in assets.values() for k in a) and cfg.SAR_EXT not in exts:
         exts.append(cfg.SAR_EXT)
     if cfg.FILE_EXT not in exts:
@@ -447,21 +509,21 @@ def items_digest(items: list[dict]) -> str:
 
 
 def overview_digest(cid: str, items: list[dict], listing: dict[str, dict]) -> str:
-    """sha256 over what tools/overviews.py draws: the pixel size, and each
-    scene's id, times and quicklook (href, ETag and size). A reworded
+    """sha256 over what tools/overviews.py draws: the pixel size and method,
+    and each scene's id, times and visual (href and checksum, which change
+    with the GRD and with the collection's rendering settings). A reworded
     description changes the items but not the overview, so it does not
-    force a rebuild of the mosaic; a replaced quicklook or a new pixel size
-    does."""
-    h = hashlib.sha256(str(cfg.OVERVIEW_M[cid]).encode())
+    force a rebuild of the mosaic; a replaced GRD, a new range or a new
+    pixel size does. `listing` is unused, kept for the call's shape."""
+    h = hashlib.sha256(json.dumps([cfg.OVERVIEW_M[cid], cfg.OVERVIEW_METHOD]).encode())
     for it in sorted(items, key=lambda i: i["id"]):
-        q = it["assets"].get("qlk-cog")
-        if q is None:
+        v = it["assets"].get("visual")
+        if v is None:
             continue
         p = it["properties"]
-        obj = listing.get(upstream_key(q["href"]) or "", {})
         h.update(json.dumps([it["id"], p.get("datetime"), p.get("start_datetime"),
-                             p.get("end_datetime"), q["href"],
-                             obj.get("etag"), obj.get("size")]).encode())
+                             p.get("end_datetime"), v["href"],
+                             v.get("file:checksum")]).encode())
     return h.hexdigest()
 
 
@@ -672,12 +734,21 @@ def build_collection(cid: str, items: list[dict], years: list[str],
         shape = ("" if abs(w / h - 1.5) < 0.02 else
                  " The frame is taller than the 3:2 card, so the scenes "
                  "nearest the poles are not cut off.")
+        if cid in cfg.CONTACT_SHEETS:
+            title = f"Six scenes, {meta['name']}"
+            desc = ("A contact sheet, not a map: the centre squares of six "
+                    "of the collection's scenes, as their visuals draw them "
+                    "(beta0 dB), chosen by tools/contact_sheet.py for "
+                    "contrast at distinct places. The scenes are about 5 km "
+                    "across and scattered over the world, so a map of the "
+                    "whole collection would show dots.")
+        else:
+            title = f"Scene footprints, {meta['name']}"
+            desc = ("The default style over a basemap, framed on the "
+                    "collection extent." + shape)
         assets["thumbnail"] = {
             "href": "./thumbnail.png", "type": "image/png",
-            "title": f"Scene footprints, {meta['name']}",
-            "description": "The default style over a basemap, framed on "
-                           "the collection extent." + shape,
-            "roles": ["thumbnail"],
+            "title": title, "description": desc, "roles": ["thumbnail"],
         }
     for i, st in enumerate(styles):
         assets[f"style-{st['id']}"] = {
@@ -745,6 +816,19 @@ def source_updated(pairs: list[tuple[str, dict]], listing: dict[str, dict]) -> s
     return max(times) if times else None
 
 
+def copy_visual(item: dict) -> None:
+    """Put a scene's visual rendered on this machine in the published tree.
+    One rendered before and not here (a fresh runner) is already published:
+    its asset comes from the table, and publishing never deletes."""
+    if "visual" not in item["assets"]:
+        return
+    src = VISUALS / f"{item['id']}.tif"
+    if src.exists():
+        dst = OUT / "visuals" / src.name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
 def main() -> int:
     if not (SRC / "catalog.json").exists() or not LISTING.exists():
         fail(f"{SRC} or {LISTING} is missing; run tools/fetch_upstream.py")
@@ -754,13 +838,16 @@ def main() -> int:
     listing = {r["key"]: r for r in json.loads(LISTING.read_text())}
     sums, cogs = read_tables()
     stamper = Stamper(listing, sums, cogs)
+    visuals = read_visuals()
 
     upstream, counts = read_upstream()
     built: dict[str, list[dict]] = {}
     for cid, pairs in upstream.items():
         if not pairs:
             fail(f"{cid} has no items")
-        built[cid] = [transform_item(cid, k, it, stamper) for k, it in pairs]
+        built[cid] = [transform_item(cid, k, it, stamper,
+                                     visual_asset(cid, it, listing, visuals))
+                      for k, it in pairs]
     if stamper.missing_objects:
         fail(f"{len(stamper.missing_objects)} asset hrefs name no object in "
              f"the bucket listing, e.g. {stamper.missing_objects[0]}")
@@ -785,7 +872,7 @@ def main() -> int:
     shutil.copytree(TRACKED, OUT, ignore=shutil.ignore_patterns(".gitkeep"))
     # The tables are published beside the catalog, so a fresh checkout or a
     # CI runner starts from them (tools/fetch_upstream.py).
-    for table in (CHECKSUM_TABLE, COG_TABLE):
+    for table in (CHECKSUM_TABLE, COG_TABLE, VISUAL_TABLE):
         if table.exists():
             shutil.copy2(table, OUT / table.name)
 
@@ -809,6 +896,7 @@ def main() -> int:
                     docs.date_agents(cid, date, members), encoding="utf-8")
                 for it in members:
                     write_json(ddir / it["id"] / f"{it['id']}.json", it)
+                    copy_visual(it)
         ch = changes[cid]
         values = cfg.style_values([cfg.tile_properties(it) for it in items])
         styles = cfg.write_styles(cdir / "styles", cid, values)
@@ -851,6 +939,9 @@ def main() -> int:
         "assets without checksum": stamper.no_checksum,
         "GeoTIFFs not yet COG-checked": stamper.unchecked_tif,
         "GeoTIFFs that fail the COG check": len(stamper.not_cog),
+        "scenes with a GRD and no visual": sum(
+            1 for its in built.values() for it in its
+            if "grd-cog" in it["assets"] and "visual" not in it["assets"]),
         "date subcatalogs": sum(len(d) for its in built.values()
                                 for d in by_date(its).values()),
     })

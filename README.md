@@ -82,7 +82,7 @@ GROUP BY ALL ORDER BY items DESC;
 | `catalog/` | yes | Root `catalog.json`, `README.md` and `AGENTS.md` (with placeholders), the logo, the collection thumbnails |
 | `tools/` | yes | Fetch, checksums, COG check, build, docs, overviews, indexes, thumbnails, sync, publish |
 | `sync/state.json` | yes | The sync record: the listing digest, the table digests, and per collection the items digest and `updated` |
-| `sources/` | no | The upstream STAC, the bucket listing, `checksums.parquet`, `cogs.parquet` |
+| `sources/` | no | The upstream STAC, the bucket listing, `checksums.parquet`, `cogs.parquet`, `visuals.parquet` |
 | `build/catalog/` | no | The published catalog: the above plus, in December 2026, 746 items, 2 group catalogs, 11 collections, 414 year and date catalogs, the generated docs, indexes, tiles and overviews |
 
 ## Rebuild and publish
@@ -92,8 +92,9 @@ PY=.venv/bin/python   # uv venv --python 3.12 .venv && uv pip install -r require
 $PY tools/fetch_upstream.py    # sources/: STAC, listing, published tables
 $PY tools/checksums.py         # sha256 of new or replaced product files
 $PY tools/cog_check.py         # COG validation of new or replaced GeoTIFFs
+$PY tools/visuals.py           # build/visuals/: a map image of each new or replaced GRD
 $PY tools/build.py             # build/catalog/: STAC and docs
-$PY tools/overviews.py         # build/overviews/: one quicklook mosaic per collection
+$PY tools/overviews.py         # build/overviews/: one mosaic of the scene visuals per collection
 $PY tools/build_indexes.py     # items.parquet, footprints.pmtiles, overview, checksums
 $PY tests/run_all.py           # gates: tests, links, rashid, STAC schemas
 $PY tests/test_queries.py      # every documented query, against the build
@@ -115,11 +116,29 @@ size changed. The first run streamed the whole archive, 7.25 TB, in about
 catalog root, and `tools/fetch_upstream.py` starts from the published copy,
 as it does for `cogs.parquet`.
 
-`tools/overviews.py` warps each scene's quicklook to Web Mercator (600 m
-pixels; 1,200 m for Scan, 2,400 m for Scan Wide, 20 m for the Tenerife
-stack) and mosaics them, newest on top, into a sparse COG with the
-`visual` and `overview` roles. A collection whose quicklooks did not
-change reuses the published overview after checking its checksum.
+ICEYE's rasters carry ground control points and no geotransform, so a web
+map that reads COGs directly (portolan-browser) draws none of them.
+`tools/visuals.py` derives a `visual` asset for each scene with a GRD: the
+GRD's calibrated beta0 in dB, warped to Web Mercator and stretched over the
+collection's fixed range (`VISUAL_DB` in `tools/site_config.py`), as an
+8-bit RGBA COG of at most 2,048 pixels a side, published under `visuals/`
+(about 4 MB a scene, 3.2 GB for the 728 scenes in December 2026).
+`sources/visuals.parquet` records each image's GRD ETag and rendering
+version, so a sync draws only new or replaced scenes; it is published at
+the catalog root and fetched like the other tables. A change to a dB range
+or to the method redraws that collection's scenes.
+
+`tools/overviews.py` averages each scene's visual to the collection's
+pixel (`OVERVIEW_M`: 100 m for Spot and Dwell, 200 m for Stripmap, 400 m
+for Scan, 800 m for Scan Wide, 20 m for the Tenerife stack) and mosaics
+them, newest on top, into a sparse COG with the `visual` and `overview`
+roles. A collection whose visuals did not change reuses the published
+overview after checking its checksum and its title, which names the
+method.
+
+The Spot and Dwell thumbnails are contact sheets of six scenes, drawn by
+`tools/contact_sheet.py` from the visuals; the others are footprint maps
+from `tools/thumbnails.sh`.
 
 After a style change, re-render the thumbnails with `tools/thumbnails.sh`
 (needs a running chiitiler) and look at each image. Then run
@@ -131,17 +150,21 @@ recorded digest keeps its recorded `updated`, so it rebuilds byte for byte.
 CI writes to the real bucket (`write_prefix` in `catalog.publish.yaml`)
 with the org OIDC role. A maintainer publishes a docs or build change by
 hand through the Source Cooperative gateway with `source-coop` CLI
-credentials. The dry run uses the same endpoint and credentials as the
-upload, so it lists what the upload will change:
+credentials, through an AWS profile whose `credential_process` refreshes
+them (do not export them into the shell). The dry run uses the same
+endpoint and credentials as the upload, so it lists what the upload will
+change:
 
 ```bash
-(
-  eval "$(~/.cargo/bin/source-coop creds --format env)"
-  export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/iceye-open-data
-  export PUBLISH_ENDPOINT_URL=https://data.source.coop
-  env -u AWS_PROFILE $PY tools/publish.py              # dry run
-  env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
-)
+# ~/.aws/config:
+#   [profile source-coop-proxy]
+#   credential_process = source-coop creds
+#   endpoint_url = https://data.source.coop
+#   region = us-west-2
+export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/iceye-open-data
+export PUBLISH_ENDPOINT_URL=https://data.source.coop
+AWS_PROFILE=source-coop-proxy $PY tools/publish.py              # dry run
+AWS_PROFILE=source-coop-proxy $PY tools/publish.py --confirm    # upload
 ```
 
 The subshell keeps the Source Cooperative endpoint and credentials out of

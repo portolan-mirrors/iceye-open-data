@@ -12,9 +12,10 @@ Writes, all ignored by git:
 - sources/upstream/: catalog.json, collections/*.json and the item JSON
   under stac-items/ (about 800 small files). A file is downloaded again only
   when its ETag moved, and a file that left the bucket is removed.
-- sources/checksums.parquet and sources/cogs.parquet: the published tables
-  of tools/checksums.py and tools/cog_check.py, when no local copy exists,
-  so a fresh checkout or a CI runner hashes and checks only what is new.
+- sources/checksums.parquet, sources/cogs.parquet and
+  sources/visuals.parquet: the published tables of tools/checksums.py,
+  tools/cog_check.py and tools/visuals.py, when no local copy exists, so a
+  fresh checkout or a CI runner hashes, checks and draws only what is new.
 - sources/fetched_at.txt: the UTC time of the listing.
 
 The bucket is public: every read is anonymous and in us-west-2.
@@ -39,7 +40,7 @@ UPSTREAM = SOURCES / "upstream"
 LISTING = SOURCES / "listing.json"
 ETAGS = UPSTREAM / ".etags.json"
 FETCHED = SOURCES / "fetched_at.txt"
-TABLES = ("checksums.parquet", "cogs.parquet")
+TABLES = ("checksums.parquet", "cogs.parquet", "visuals.parquet")
 
 
 def s3_client():
