@@ -8,6 +8,7 @@ imaging-mode page, which site_config.MODES_DOC links.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter
 
@@ -95,7 +96,7 @@ SQL_YEAR = "strftime(coalesce(datetime, start_datetime) AT TIME ZONE 'UTC', '%Y'
 
 def year_claim(cid: str, items: list[dict]) -> str:
     rows = ", ".join(f"('{y}', {n})" for y, n in sorted(years_of(items).items()))
-    return (f"<!-- claim check: the table above, items per UTC year\n"
+    return (f"<!-- claim check: the items per UTC year above\n"
             f"WITH claim(y, n) AS (VALUES {rows}),\n"
             f"data AS (SELECT {SQL_YEAR} AS y, count(*) AS n\n"
             f"  FROM read_parquet('{items_url(cid)}') GROUP BY 1)\n"
@@ -164,177 +165,236 @@ def collection_description(cid: str, items: list[dict]) -> str:
             f"The [agent guide](AGENTS.md) has the recipes.")
 
 
+def item_path(cid: str, item: dict) -> str:
+    """The item JSON's path in the catalog (tools/build.py's layout)."""
+    d = item_date(item)
+    return f"{cfg.collection_path(cid)}/{d[:4]}/{d}/{item['id']}/{item['id']}.json"
+
+
+def item_date(item: dict) -> str:
+    # tools/build.py writes every time in UTC with a Z.
+    return item_time(item)[:10]
+
+
+def newest(items: list[dict], n: int = 5) -> list[dict]:
+    return sorted(scenes(items), key=lambda it: (item_time(it), it["id"]))[-n:][::-1]
+
+
+def newest_claim(cid: str, rows: list[dict]) -> str:
+    ids = ", ".join(sql_str(it["id"]) for it in rows)
+    return ("<!-- claim check: the newest scenes above, in order\n"
+            "SELECT list(id ORDER BY datetime DESC, id DESC) AS ids FROM (\n"
+            f"  SELECT id, datetime FROM read_parquet('{items_url(cid)}')\n"
+            "  ORDER BY datetime DESC, id DESC LIMIT "
+            f"{len(rows)})\nHAVING ids <> [{ids}]\n-->")
+
+
+def counts_claim(cid: str, what: str, expr: str, counts: dict) -> str:
+    rows = ", ".join(f"({sql_str(k)}, {n})" for k, n in sorted(counts.items()))
+    return (f"<!-- claim check: {what}\n"
+            f"WITH claim(k, n) AS (VALUES {rows}),\n"
+            f"data AS (SELECT {expr} AS k, count(*) AS n\n"
+            f"  FROM read_parquet('{items_url(cid)}') WHERE item_type IS NULL GROUP BY 1)\n"
+            "SELECT * FROM claim FULL JOIN data USING (k)\n"
+            "WHERE claim.n IS DISTINCT FROM data.n\n-->")
+
+
+def inline_counts(counts: dict, fmt=str) -> str:
+    return " · ".join(f"{fmt(k)}: {n}" for k, n in sorted(counts.items()))
+
+
+def product_sentence(sc: list[dict]) -> str:
+    """Which products the scenes carry, from the assets."""
+    n = len(sc)
+    parts = []
+    for key, label in PRODUCT_ROWS:
+        k = sum(1 for it in sc if key in it["assets"])
+        if k == n:
+            parts.append(f"{label} on every scene")
+        elif k:
+            parts.append(f"{label} on {k}")
+    return "; ".join(parts)
+
+
+def group_link(cid: str, doc: str) -> str:
+    gid = cfg.COLLECTIONS[cid]["group"]
+    return cfg.source_url(f"{gid}/{doc}")
+
+
 def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
+    if cfg.COLLECTIONS[cid]["group"] == "iceye-sar-by-stacks":
+        return stack_readme(cid, coll, items)
     rel = f"{cfg.collection_path(cid)}/collection.json"
     first, last = span(items)
     sc = scenes(items)
     plats = sorted({it["properties"]["platform"] for it in sc})
     years = years_of(items)
-    rows = [[f"[{y}]({cfg.browser_url(cfg.collection_path(cid) + f'/{y}/catalog.json')})", n]
-            for y, n in sorted(years.items())]
-    counts = product_counts(items)
-    lines = [f"# {coll['title']}", "", nav_line(rel), ""]
-    lead = mode_sentence(cid)
-    if cfg.COLLECTIONS[cid]["group"] == "iceye-sar-by-stacks":
-        lead = ("ICEYE's interferometric stack over Tenerife, Canary Islands: "
-                "repeat-pass Strip scenes of the island and the pair products "
-                "ICEYE derived from consecutive scenes (coherence, "
-                "interferogram, change composites). Upstream describes the "
-                "collection as \"Interferometric stack: Tenerife Stack. "
-                "Contains source images and derived pair products (coherence, "
-                "interferograms, CCA, MTC, CCC).\"")
-    elif not lead:
-        lead = (f"ICEYE's open data groups these scenes as "
-                f"`{cfg.COLLECTIONS[cid]['name'].lower().replace(' ', '-')}`. "
-                f"ICEYE's [imaging-mode page]({cfg.MODES_DOC}) describes Spot "
-                "and Spot Fine but not Spot Precise, so this mirror states no "
-                "scene size or resolution for it. The scene ids end in "
-                "`SLP1L`, `SLP2L` or `SLP3L`; the agent guide counts them.")
-    lines += [lead, ""]
-    lines += [
-        f"The collection holds {plural(len(sc), 'scene')} acquired from "
-        f"{first} to {last} (UTC) by {plural(len(plats), 'ICEYE satellite')}"
-        + (f", and {plural(len(items) - len(sc), 'pair product')}" if len(items) > len(sc) else "")
-        + ". ICEYE is a Finnish operator of X-band synthetic aperture radar "
-          "satellites; radar images through cloud and at night. Each scene "
-          "is one item whose assets are ICEYE's product files, which stay "
-          "in ICEYE's bucket. The [agent guide](AGENTS.md) explains the "
-          "items and has the recipes, and the "
-          f"[catalog agent guide]({cfg.source_url('AGENTS.md')}) explains "
-          "the product files and the coordinate reference systems.", ""]
-    lines += ["## Contents", "",
-              "Items are grouped by acquisition year and then by UTC date.", "",
-              table(["Year", "Items"], rows), "", year_claim(cid, items), ""]
-    if counts:
-        lines += ["## Products", "",
-                  "How many items carry each product.", "",
-                  table(["Product", "Asset key", "Items"],
-                        [[lbl, f"`{k}`", n] for k, lbl, n in counts]), "",
-                  product_claim(cid, counts), ""]
+    lead = mode_sentence(cid) or (
+        "ICEYE's [imaging-mode page](" + cfg.MODES_DOC + ") describes Spot "
+        "and Spot Fine but not Spot Precise, so this mirror states no scene "
+        "size or resolution for it.")
+    lines = [f"# {coll['title']}", "", nav_line(rel), "", lead, "",
+             f"{plural(len(sc), 'scene')}, {first} to {last} (UTC), from "
+             f"{plural(len(plats), 'ICEYE satellite')}. Products: "
+             f"{product_sentence(sc)}. The files stay in ICEYE's bucket "
+             f"([upstream collection]({cfg.UPSTREAM_BASE}collections/{cid}.json)); "
+             "the [agent guide](AGENTS.md) has the recipes.", ""]
+    top = newest(items, 10)
+    rows = []
+    for it in top:
+        p = it["properties"]
+        inc = p.get("view:incidence_angle")
+        rows.append([f"`{it['id']}`",
+                     item_time(it)[:16].replace("T", " "), p.get("platform", ""),
+                     f"{p.get('sat:orbit_state', '')[:4]} {p.get('sar:observation_direction', '')}",
+                     f"{inc:.1f}" if isinstance(inc, (int, float)) else ""])
+    lines += ["## Newest scenes", "",
+              table(["Scene", "Acquired (UTC)", "Satellite", "Pass", "Incidence (deg)"], rows),
+              "", newest_claim(cid, top), "",
+              "## Scenes per year", "",
+              inline_counts(years) + " (the year and date subcatalogs).", "",
+              year_claim(cid, items), ""]
+    keys = [k for k, _ in PRODUCT_ROWS if all(k in it["assets"] for it in sc)]
+    cols = ", ".join(f'assets."{k}".href AS {k.split("-")[0]}' for k in keys[:3])
     lines += ["## Quickstart", "",
-              "The five most recent items and their GRD files, from the item "
-              "index (DuckDB):", "", "```sql",
-              "SELECT id, datetime, platform, \"sat:orbit_state\",",
-              "       \"view:incidence_angle\", assets.\"grd-cog\".href AS grd",
+              "Each scene with the files every scene here has (DuckDB):", "",
+              "```sql",
+              f"SELECT id, datetime, {cols}",
               f"FROM read_parquet('{items_url(cid)}')",
-              "ORDER BY coalesce(datetime, start_datetime) DESC",
-              "LIMIT 5;", "```", ""]
-    lines += ["## Known limitations", ""]
-    lim = [
-        "ICEYE publishes example data for research and education. Its open "
-        f"data page says the products \"may be experimental\" and may not "
-        f"follow the latest product specification ([open data]({cfg.OPEN_DATA_DOCS})).",
-        "The set of scenes is a curated sample, not a systematic coverage of "
-        "any place or period: do not read gaps as absence of activity.",
-    ]
+              "ORDER BY datetime DESC;", "```", ""]
+    lim = []
     missing_slc = sum(1 for it in sc if "slc-cog" not in it["assets"])
     if missing_slc:
         lim.append(f"{plural(missing_slc, 'scene')} {'has' if missing_slc == 1 else 'have'} "
                    "no SLC, so no phase for interferometry.")
-    lines += [f"- {x}" for x in lim] + [""]
-    lines += ["## License", "",
-              f"[{cfg.LICENSE_TITLE}]({cfg.LICENSE_URL}) (`{cfg.LICENSE}`). "
-              "ICEYE allows use, modification and redistribution with "
-              f"attribution to ICEYE ([open data]({cfg.OPEN_DATA_DOCS})).", ""]
-    lines += ["## Provenance", "",
-              f"Mirrored from ICEYE's upstream collection "
-              f"[`{cid}`]({cfg.UPSTREAM_BASE}collections/{cid}.json), listed on "
-              f"the [Registry of Open Data on AWS]({cfg.AWS_REGISTRY_PAGE}). "
-              "The item JSON is rebuilt from ICEYE's; the product files are "
-              "linked, not copied. The changes are listed in the "
-              f"[catalog README]({cfg.source_url('README.md')}).", ""]
+    if cfg.COLLECTIONS[cid]["about"] is None:
+        lim.append("ICEYE does not document this mode's scene size or resolution.")
+    lim.append("The rest, the license (CC BY 4.0, attribution to ICEYE) and "
+               f"the provenance are in the [group README]({group_link(cid, 'README.md')}).")
+    lines += ["## Limitations", "", *[f"- {x}" for x in lim], ""]
     return "\n".join(lines)
 
 
-def related(cid: str) -> list[str]:
-    """Sibling collections of the same family, as Markdown links."""
-    fam = cid.split("-")[2] if cid.count("-") >= 2 else ""
-    out = []
-    for other, m in cfg.COLLECTIONS.items():
-        if other == cid:
-            continue
-        ofam = other.split("-")[2]
-        if ofam == fam or (fam in ("dwell", "spot") and ofam in ("dwell", "spot")):
-            out.append(f"[{collection_title(other)}]"
-                       f"({cfg.source_url(cfg.collection_path(other) + '/README.md')})")
-    return out
+def short_sat(platform: str) -> str:
+    return platform.removeprefix("ICEYE-")
 
 
 def collection_agents(cid: str, coll: dict, items: list[dict]) -> str:
+    if cfg.COLLECTIONS[cid]["group"] == "iceye-sar-by-stacks":
+        return "\n".join([f"# Agent guide: {coll['title']}", "",
+                          f"Shared columns, CRS and quirks: [catalog agent guide]({cfg.source_url('AGENTS.md')}).", "",
+                          *stack_agents(cid, items)])
     url = items_url(cid)
     sc = scenes(items)
+    codes = Counter(mode_code(it) for it in sc)
+    sats = Counter(short_sat(it["properties"]["platform"]) for it in sc)
+    passes = Counter(f"{it['properties'].get('sat:orbit_state', '?')[:4]} "
+                     f"{it['properties'].get('sar:observation_direction', '?')}" for it in sc)
+    inc = [it["properties"]["view:incidence_angle"] for it in sc
+           if isinstance(it["properties"].get("view:incidence_angle"), (int, float))]
+    lo, hi = min(inc), max(inc)
+    top = newest(items, 1)[0]
+    c = top["properties"]["proj:centroid"]
+    lat, lon = c["lat"], c["lon"]
+    claim_rows = ([("code", k, n) for k, n in sorted(codes.items())]
+                  + [("sat", k, n) for k, n in sorted(sats.items())]
+                  + [("pass", k, n) for k, n in sorted(passes.items())]
+                  + [("inc", "min", round(lo * 10)), ("inc", "max", round(hi * 10))])
+    values = ", ".join(f"('{f}', {sql_str(k)}, {n})" for f, k, n in claim_rows)
+    claim = ("<!-- claim check: every count and range on this page\n"
+             f"WITH s AS (SELECT * FROM read_parquet('{url}')),\n"
+             f"claim(f, k, n) AS (VALUES {values}),\n"
+             "data AS (SELECT 'code' AS f, split_part(id, '_', 6) AS k, count(*) AS n FROM s GROUP BY 2\n"
+             "  UNION ALL SELECT 'sat', replace(platform, 'ICEYE-', ''), count(*) FROM s GROUP BY 2\n"
+             "  UNION ALL SELECT 'pass', left(\"sat:orbit_state\", 4) || ' ' || \"sar:observation_direction\", count(*) FROM s GROUP BY 2\n"
+             "  UNION ALL SELECT 'inc', 'min', round(min(\"view:incidence_angle\") * 10)::INT FROM s\n"
+             "  UNION ALL SELECT 'inc', 'max', round(max(\"view:incidence_angle\") * 10)::INT FROM s)\n"
+             "SELECT * FROM claim FULL JOIN data USING (f, k)\n"
+             "WHERE claim.n IS DISTINCT FROM data.n\n-->")
     lines = [f"# Agent guide: {coll['title']}", "",
-             f"Read the [catalog agent guide]({cfg.source_url('AGENTS.md')}) "
-             "first. It has the asset keys, the item index columns, the "
-             "coordinate reference systems and the quirks that every "
-             "collection shares. This page has what is particular to "
-             f"`{cid}`.", ""]
-    if cfg.COLLECTIONS[cid]["group"] == "iceye-sar-by-stacks":
-        lines += stack_agents(cid, items)
-    else:
-        codes = Counter(mode_code(it) for it in sc)
-        rows = ", ".join(f"('{c}', {n})" for c, n in sorted(codes.items()))
-        lines += ["## Mode codes", "",
-                  "The last token of an item id is ICEYE's processing-mode code, "
-                  "the value the product metadata JSON calls "
-                  "`iceye:processing_mode`. Variants such as `2L` and `3L` "
-                  "appear to be look counts; ICEYE's pages checked do not "
-                  "define the suffixes, so treat that as unconfirmed.", "",
-                  table(["Code", "Items"], [[f"`{c}`", n] for c, n in sorted(codes.items())]),
-                  "",
-                  "<!-- claim check: the mode-code table above\n"
-                  f"WITH claim(c, n) AS (VALUES {rows}),\n"
-                  "data AS (SELECT split_part(id, '_', 6) AS c, count(*) AS n\n"
-                  f"  FROM read_parquet('{url}') GROUP BY 1)\n"
-                  "SELECT * FROM claim FULL JOIN data USING (c)\n"
-                  "WHERE claim.n IS DISTINCT FROM data.n\n-->", ""]
-        inc = [it["properties"]["view:incidence_angle"] for it in sc
-               if isinstance(it["properties"].get("view:incidence_angle"), (int, float))]
-        if inc:
-            lo, hi = min(inc), max(inc)
-            lines += ["## Geometry", "",
-                      f"Incidence angles at scene centre run from {lo:.1f} to "
-                      f"{hi:.1f} degrees. A steep angle (small value) means "
-                      "more layover on slopes, a shallow one more shadow.", "",
-                      "<!-- claim check: the incidence range above\n"
-                      f"SELECT min(\"view:incidence_angle\"), max(\"view:incidence_angle\")\n"
-                      f"FROM read_parquet('{url}')\n"
-                      f"HAVING round(min(\"view:incidence_angle\"), 1) <> {lo:.1f}\n"
-                      f"    OR round(max(\"view:incidence_angle\"), 1) <> {hi:.1f}\n-->", ""]
-        lines += ["## Recipes", "",
-                  "Scenes per satellite, with their time span:", "", "```sql",
-                  "SELECT platform, count(*) AS scenes,",
-                  "       min(datetime) AS first, max(datetime) AS last",
-                  f"FROM read_parquet('{url}')",
-                  "GROUP BY platform ORDER BY scenes DESC, platform;", "```", "",
-                  ]
-        lines += overlap_recipe(url, items)
-    rel = related(cid)
-    if rel:
-        lines += ["## Related collections", "", *[f"- {r}" for r in rel], ""]
+             f"Keys, columns, CRS, quirks: [catalog guide]({cfg.source_url('AGENTS.md')}). "
+             f"Cross-mode recipes and the related collections: [group guide]({group_link(cid, 'AGENTS.md')}).", "",
+             "## This collection", "",
+             "- Processing-mode codes, `split_part(id, '_', 6)`: "
+             + ", ".join(f"`{k}` {n}" for k, n in sorted(codes.items())) + ".",
+             "- Satellites, `platform` without `ICEYE-`: "
+             + ", ".join(f"{k} {n}" for k, n in sorted(sats.items(), key=lambda x: (-x[1], x[0]))) + ".",
+             "- Passes, orbit (`asce`nding, `desc`ending) and look: "
+             + ", ".join(f"{k} {n}" for k, n in sorted(passes.items())) + ".",
+             f"- Incidence at scene centre, `view:incidence_angle`: {lo:.1f} to {hi:.1f} degrees.",
+             "", claim, "",
+             "## Recipe", "",
+             f"Scenes within 1 degree of the newest scene's centre ({lat:.3f}, {lon:.3f}):", "",
+             "```sql", "INSTALL spatial; LOAD spatial;",
+             "SELECT id, datetime, assets.\"grd-cog\".href AS grd",
+             f"FROM read_parquet('{url}')",
+             f"WHERE ST_DWithin(geometry, ST_Point({lon:.3f}, {lat:.3f}), 1.0);", "```", ""]
+    lines += scene_index(cid, sc)
     return "\n".join(lines)
 
 
-def overlap_recipe(url: str, items: list[dict]) -> list[str]:
-    """For each scene, the later scenes with the same orbit and look
-    direction whose footprints overlap it. A LEFT JOIN, so the block
-    returns rows (tests/test_queries.py requires that) also in a collection
-    where no two scenes overlap."""
-    return [
-        "For each scene, the later scenes with the same orbit direction and "
-        "look direction whose footprints overlap it, the starting point for "
-        "comparing two dates. Scenes with no such partner show 0:", "",
-        "```sql", "INSTALL spatial; LOAD spatial;",
-        "SELECT a.id, a.datetime, count(b.id) AS later_overlaps,",
-        "       min(date_diff('day', a.datetime, b.datetime)) AS days_to_next",
-        f"FROM read_parquet('{url}') a",
-        f"LEFT JOIN read_parquet('{url}') b",
-        "  ON b.datetime > a.datetime",
-        " AND a.\"sat:orbit_state\" = b.\"sat:orbit_state\"",
-        " AND a.\"sar:observation_direction\" = b.\"sar:observation_direction\"",
-        " AND ST_Intersects(a.geometry, b.geometry)",
-        "GROUP BY a.id, a.datetime",
-        "ORDER BY later_overlaps DESC, a.datetime LIMIT 10;", "```", ""]
+def scene_index(cid: str, sc: list[dict]) -> list[str]:
+    """Every scene, newest first, so an agent can pick ids without a query:
+    UTC time, satellite, pass and centre. The claim check compares an md5
+    of the sorted ids with the index."""
+    rows = []
+    for it in sorted(sc, key=lambda i: (item_time(i), i["id"]), reverse=True):
+        p = it["properties"]
+        c = p.get("proj:centroid") or {}
+        centre = (f"{c['lat']:.2f}, {c['lon']:.2f}"
+                  if isinstance(c.get("lat"), (int, float)) and isinstance(c.get("lon"), (int, float)) else "")
+        rows.append([f"`{it['id']}`", item_time(it)[:16].replace("T", " "),
+                     short_sat(p.get("platform", "")),
+                     f"{p.get('sat:orbit_state', '?')[:4]} {p.get('sar:observation_direction', '?')}",
+                     centre])
+    digest = hashlib.md5(",".join(sorted(it["id"] for it in sc)).encode()).hexdigest()
+    return ["## Scene index", "",
+            "Every scene, newest first. Centre is `proj:centroid` (lat, lon).", "",
+            table(["Id", "UTC", "Sat", "Pass", "Centre"], rows), "",
+            "<!-- claim check: the scene index above lists exactly the scenes in the index\n"
+            "SELECT md5(string_agg(id, ',' ORDER BY id)) AS h\n"
+            f"FROM read_parquet('{items_url(cid)}')\n"
+            f"HAVING h <> '{digest}'\n-->", ""]
+
+
+def stack_readme(cid: str, coll: dict, items: list[dict]) -> str:
+    rel = f"{cfg.collection_path(cid)}/collection.json"
+    first, last = span(items)
+    sc = scenes(items)
+    years = years_of(items)
+    counts = product_counts(items)
+    lines = [f"# {coll['title']}", "", nav_line(rel), "",
+             "ICEYE's interferometric stack over Tenerife, Canary Islands: "
+             "repeat-pass Strip scenes of the island and the pair products "
+             "ICEYE derived from consecutive scenes (coherence, "
+             "interferogram, change composites). Upstream describes the "
+             "collection as \"Interferometric stack: Tenerife Stack. "
+             "Contains source images and derived pair products (coherence, "
+             "interferograms, CCA, MTC, CCC).\"", "",
+             f"{plural(len(sc), 'scene')} and "
+             f"{plural(len(items) - len(sc), 'pair product')}, {first} to "
+             f"{last} (UTC). The files stay in ICEYE's bucket "
+             f"([upstream collection]({cfg.UPSTREAM_BASE}collections/{cid}.json)); "
+             "the [agent guide](AGENTS.md) explains how the pairs join their scenes.", "",
+             "## Items per year", "", inline_counts(years) + ".", "",
+             year_claim(cid, items), "",
+             "## Scene products", "",
+             table(["Product", "Asset key", "Items"], [[lbl, f"`{k}`", n] for k, lbl, n in counts]),
+             "", product_claim(cid, counts), "",
+             "## Quickstart", "",
+             "The pair products and their coherence files (DuckDB):", "", "```sql",
+             "SELECT id, start_datetime, end_datetime, assets.coherence.href AS coherence",
+             f"FROM read_parquet('{items_url(cid)}')",
+             "WHERE item_type = 'pair' ORDER BY start_datetime;", "```", "",
+             "## Limitations", "",
+             "- The pair products are GeoTIFFs that fail a COG validation "
+             "(not tiled, or the main IFD not at the start), so a reader "
+             "fetches more of each file than for a COG.",
+             "- Pair items have no `datetime`; their interval is "
+             "`start_datetime` to `end_datetime`.",
+             "- The rest, the license (CC BY 4.0, attribution to ICEYE) and "
+             f"the provenance are in the [group README]({group_link(cid, 'README.md')}).", ""]
+    return "\n".join(lines)
 
 
 def stack_agents(cid: str, items: list[dict]) -> list[str]:
@@ -428,10 +488,22 @@ def group_readme(gid: str, cat: dict, cids: list[str], built: dict[str, list[dic
         f"# {cat['title']}", "", nav_line(f"{gid}/catalog.json"), "", intro, "",
         table(["Collection", "Resolution (ICEYE)", "Items", "Acquired (UTC)", "Docs"], rows), "",
         "Each collection's README describes its data; the [agent guide](AGENTS.md) "
-        "lists the item indexes.", "",
-        "## License", "", f"[{cfg.LICENSE_TITLE}]({cfg.LICENSE_URL}), attribution to ICEYE.", "",
+        "has the recipes that read the collections together.", "",
+        "## Known limitations", "",
+        "- ICEYE publishes example data for research and education. Its open "
+        "data page says the products \"may be experimental\" and may not "
+        f"follow the latest product specification ([open data]({cfg.OPEN_DATA_DOCS})).",
+        "- The scenes are a curated sample, not a systematic coverage of any "
+        "place or period: do not read a gap as an absence of activity.", "",
+        "## License", "",
+        f"[{cfg.LICENSE_TITLE}]({cfg.LICENSE_URL}) (`{cfg.LICENSE}`). ICEYE "
+        "allows use, modification and redistribution with attribution to "
+        f"ICEYE ([open data]({cfg.OPEN_DATA_DOCS})).", "",
         "## Provenance", "",
-        f"ICEYE's upstream catalog [`{gid}`]({cfg.UPSTREAM_BASE}{cfg.GROUPS[gid]['upstream']}).", ""])
+        f"ICEYE's upstream catalog [`{gid}`]({cfg.UPSTREAM_BASE}{cfg.GROUPS[gid]['upstream']}), "
+        f"listed on the [Registry of Open Data on AWS]({cfg.AWS_REGISTRY_PAGE}). "
+        "The item JSON is rebuilt from ICEYE's; the product files are linked, "
+        f"not copied. The changes are listed in the [catalog README]({cfg.source_url('README.md')}).", ""])
 
 
 def group_agents(gid: str, cids: list[str], built: dict[str, list[dict]]) -> str:
@@ -444,7 +516,39 @@ def group_agents(gid: str, cids: list[str], built: dict[str, list[dict]]) -> str
         "```sql",
         "SELECT collection, count(*) AS items",
         f"FROM read_parquet([\n  {urls}\n], union_by_name = true)",
-        "GROUP BY collection ORDER BY items DESC;", "```", ""])
+        "GROUP BY collection ORDER BY items DESC;", "```", "",
+        *group_recipes(gid, urls)])
+
+
+def group_recipes(gid: str, urls: str) -> list[str]:
+    if gid != "iceye-sar-by-mode":
+        return []
+    return [
+        "## Recipes", "",
+        "Scenes per satellite across the modes, with their time span:", "",
+        "```sql",
+        "SELECT platform, count(*) AS scenes, count(DISTINCT collection) AS modes,",
+        "       min(datetime) AS first, max(datetime) AS last",
+        f"FROM read_parquet([\n  {urls}\n], union_by_name = true)",
+        "GROUP BY platform ORDER BY scenes DESC, platform;", "```", "",
+        "Pairs of scenes, in any two modes, with the same orbit direction and "
+        "look direction whose footprints overlap: the starting point for "
+        "comparing two dates.", "",
+        "```sql", "INSTALL spatial; LOAD spatial;",
+        f"WITH s AS (SELECT * FROM read_parquet([\n  {urls}\n], union_by_name = true))",
+        "SELECT a.id AS earlier, b.id AS later, a.collection, b.collection AS later_collection,",
+        "       date_diff('day', a.datetime, b.datetime) AS days_apart",
+        "FROM s a JOIN s b",
+        "  ON b.datetime > a.datetime",
+        " AND a.\"sat:orbit_state\" = b.\"sat:orbit_state\"",
+        " AND a.\"sar:observation_direction\" = b.\"sar:observation_direction\"",
+        " AND ST_Intersects(a.geometry, b.geometry)",
+        "ORDER BY days_apart LIMIT 20;", "```", "",
+        "The processing-mode code is the last token of a scene id "
+        "(`split_part(id, '_', 6)`), the value the product metadata JSON "
+        "calls `iceye:processing_mode`. Suffixes such as `2L` and `3L` appear "
+        "to be look counts; ICEYE's pages checked do not define them, so "
+        "treat that as unconfirmed.", ""]
 
 
 # --------------------------------------------------------------------------
