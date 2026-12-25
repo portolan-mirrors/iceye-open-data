@@ -94,15 +94,18 @@ def write_items_parquet(cdir: Path, items: list[tuple[Path, dict]]) -> pq.Parque
 
 def describe_table(coll: dict, pf: pq.ParquetFile) -> None:
     """Put the item index's columns, from the file written, on its asset
-    (table extension), described as in the root agent guide."""
+    and on the collection (table extension), described as in the root
+    agent guide. The collection's table is its item index, and clients
+    such as the catalog grader read table:columns there."""
     schema = pf.schema_arrow
-    asset = coll["assets"]["items"]
-    asset["table:row_count"] = pf.metadata.num_rows
-    asset["table:primary_geometry"] = "geometry"
-    asset["table:columns"] = [
+    columns = [
         {"name": f.name, "type": str(f.type).split("<")[0],
          "description": docs.column_note(f.name)}
         for f in schema]
+    for obj in (coll["assets"]["items"], coll):
+        obj["table:row_count"] = pf.metadata.num_rows
+        obj["table:primary_geometry"] = "geometry"
+        obj["table:columns"] = columns
     if cfg.TABLE_EXT not in coll["stac_extensions"]:
         coll["stac_extensions"].append(cfg.TABLE_EXT)
 
