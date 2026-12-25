@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Write each collection's derived files next to its collection.json.
+
+    .venv/bin/python tools/build_indexes.py
+
+Run it after tools/build.py and tools/overviews.py. Per collection in
+build/catalog/ it writes:
+
+- items.parquet: every item JSON as one stac-geoparquet row (PORTO-FMT-040),
+  with absolute links. The item JSON stays normative; the build checks one
+  row per item.
+- footprints.pmtiles: one polygon and one centre point per item, in the
+  layers "scenes" and "scene_centres", which the styles read.
+- overview.tif: copied from build/overviews/ when tools/overviews.py built
+  it from the same items, and declared as the collection's overview asset.
+
+Then it sets file:size and file:checksum on every asset the collection
+hosts itself (the index, the tiles, the overview, the thumbnail, the
+styles). Needs stac-geoparquet and pyarrow (requirements.txt) and tippecanoe
+on PATH.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urljoin
+
+import pyarrow.parquet as pq
+from stac_geoparquet.arrow import parse_stac_items_to_arrow, to_parquet
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import site_config as cfg  # noqa: E402
+
+OUT = ROOT / "build" / "catalog"
+OVERVIEWS = ROOT / "build" / "overviews"
+CHANGES = ROOT / "build" / "sync-collections.json"
+
+
+def child_docs(directory: Path, doc: dict) -> list[tuple[Path, dict]]:
+    out = []
+    for link in doc["links"]:
+        if link["rel"] == "child":
+            path = directory / link["href"]
+            out.append((path.parent, json.loads(path.read_text())))
+    return out
+
+
+def load_items(cdir: Path) -> list[tuple[Path, dict]]:
+    """(item path, item) for every item under the collection's year and date
+    subcatalogs, in link order."""
+    coll = json.loads((cdir / "collection.json").read_text())
+    items = []
+    for ydir, ycat in child_docs(cdir, coll):
+        for ddir, dcat in child_docs(ydir, ycat):
+            for link in dcat["links"]:
+                if link["rel"] == "item":
+                    path = ddir / link["href"]
+                    items.append((path, json.loads(path.read_text())))
+    return items
+
+
+def absolute_links(path: Path, item: dict) -> dict:
+    """A copy of the item whose links resolve from anywhere, plus a self
+    link: a row of items.parquet sits far from the item's own directory."""
+    base = f"{cfg.PUBLIC_BASE}/{path.relative_to(OUT).as_posix()}"
+    out = dict(item)
+    links = [{"rel": "self", "href": base, "type": "application/geo+json"}]
+    for link in item["links"]:
+        link = dict(link)
+        if "://" not in link["href"]:
+            link["href"] = urljoin(base, link["href"])
+        links.append(link)
+    out["links"] = links
+    return out
+
+
+def write_items_parquet(cdir: Path, items: list[tuple[Path, dict]]) -> None:
+    out = cdir / "items.parquet"
+    table = parse_stac_items_to_arrow([absolute_links(p, i) for p, i in items])
+    to_parquet(table, out)
+    rows = pq.ParquetFile(out).metadata.num_rows
+    if rows != len(items):
+        raise SystemExit(f"{out}: {rows} rows for {len(items)} items")
+
+
+def centroid(geom: dict) -> list[float]:
+    ring = geom["coordinates"][0][:-1]
+    return [sum(p[0] for p in ring) / len(ring),
+            sum(p[1] for p in ring) / len(ring)]
+
+
+def features(items: list[tuple[Path, dict]]) -> list[tuple[dict, dict]]:
+    out = []
+    for _, it in sorted(items, key=lambda pi: pi[1]["id"]):
+        props = cfg.tile_properties(it)
+        if it["geometry"]["type"] != "Polygon":
+            raise SystemExit(f"{it['id']}: footprint is a {it['geometry']['type']}")
+        out.append((
+            {"type": "Feature", "properties": props, "geometry": it["geometry"]},
+            {"type": "Feature", "properties": props,
+             "geometry": {"type": "Point", "coordinates": centroid(it["geometry"])}},
+        ))
+    return out
+
+
+def write_footprints(cdir: Path, items: list[tuple[Path, dict]]) -> int:
+    feats = features(items)
+    with tempfile.TemporaryDirectory() as tmp:
+        polys = Path(tmp) / "scenes.geojsonl"
+        points = Path(tmp) / "centres.geojsonl"
+        with polys.open("w") as fp, points.open("w") as fc:
+            for poly, point in feats:
+                fp.write(json.dumps(poly) + "\n")
+                fc.write(json.dumps(point) + "\n")
+        # tippecanoe records its command line in the archive metadata. Run it
+        # in the temp dir with relative paths, so the same items give the
+        # same bytes and an unchanged collection is not re-uploaded.
+        subprocess.run([
+            "tippecanoe", "-q", "--force", "-o", "footprints.pmtiles",
+            "-Z0", "-z12", "-r1", "--no-feature-limit", "--no-tile-size-limit",
+            "-L", f"scenes:{polys.name}", "-L", f"scene_centres:{points.name}",
+        ], check=True, cwd=tmp)
+        shutil.move(Path(tmp) / "footprints.pmtiles", cdir / "footprints.pmtiles")
+    return len(feats)
+
+
+def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
+    """Copy the overview COG in when it was built from these items."""
+    cid = coll["id"]
+    tif, meta = OVERVIEWS / f"{cid}.tif", OVERVIEWS / f"{cid}.json"
+    if not (tif.exists() and meta.exists()):
+        print(f"warning: {cid}: no overview; run tools/overviews.py", file=sys.stderr)
+        return False
+    info = json.loads(meta.read_text())
+    if info.get("overview_digest") != digest:
+        print(f"warning: {cid}: the overview was built from other scenes; "
+              "run tools/overviews.py", file=sys.stderr)
+        return False
+    shutil.copy2(tif, cdir / "overview.tif")
+    coll["assets"]["overview"] = {
+        "href": "./overview.tif",
+        "type": cfg.COG_TYPE,
+        "title": f"Overview mosaic of the quicklooks ({info['pixel_m']} m)",
+        "description": (
+            f"The {info['scenes']} scenes' quicklooks (QLK) warped to Web "
+            f"Mercator at {info['pixel_m']} m per pixel and mosaicked, "
+            "newest on top, as 8-bit grey with an alpha band. A whole-extent "
+            "preview: a 5 km scene is a few pixels at world scale. Read one "
+            "scene's GRD for detail."),
+        "roles": ["visual", "overview"],
+        "gsd": info["pixel_m"],
+        "start_datetime": info["start_datetime"],
+        "end_datetime": info["end_datetime"],
+    }
+    return True
+
+
+def stamp_assets(cdir: Path, coll: dict) -> None:
+    """Set file:size and file:checksum on the collection's own assets."""
+    for asset in coll["assets"].values():
+        href = asset["href"]
+        if "://" in href:
+            continue
+        f = cdir / href
+        if not f.exists():
+            # Only before the first tools/thumbnails.sh run. tests/test_links.py
+            # fails on the missing file, so it cannot be published.
+            print(f"warning: {cdir.name}: asset {href} is missing", file=sys.stderr)
+            continue
+        data = f.read_bytes()
+        asset["file:size"] = len(data)
+        asset["file:checksum"] = "1220" + hashlib.sha256(data).hexdigest()
+
+
+def main() -> int:
+    changes = json.loads(CHANGES.read_text())
+    done = 0
+    for cid in cfg.COLLECTIONS:
+        cdir = OUT / cfg.collection_path(cid)
+        path = cdir / "collection.json"
+        coll = json.loads(path.read_text())
+        items = load_items(cdir)
+        if len(items) != changes[cid]["items"]:
+            raise SystemExit(f"{cid}: {len(items)} item files, the build "
+                             f"made {changes[cid]['items']}")
+        write_items_parquet(cdir, items)
+        write_footprints(cdir, items)
+        add_overview(cdir, coll, changes[cid]["overview_digest"])
+        stamp_assets(cdir, coll)
+        path.write_text(json.dumps(coll, indent=2, ensure_ascii=False) + "\n")
+        print(f"{cid}: {len(items)} items")
+        done += 1
+    if done != len(changes):
+        raise SystemExit(f"indexed {done} collections, the build made {len(changes)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

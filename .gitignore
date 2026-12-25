@@ -36,3 +36,8 @@ __pycache__/
 *.pyc
 .venv/
 .ruff_cache/
+
+# This repository: the upstream download and the generated catalog.
+build/
+# roborev snapshots
+/.roborev/

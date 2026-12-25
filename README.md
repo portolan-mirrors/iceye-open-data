@@ -1,97 +1,191 @@
-# Portolan Catalog Template
+# ICEYE SAR Open Data: a Portolan mirror
 
-A starting point for a [Portolan](https://www.portolan-sdi.org/) catalog whose
-metadata lives in git. Click **Use this template**, work through
-[SETUP.md](SETUP.md), and you have a repository whose CI validates every change
-before it publishes.
+[Open in data browser](https://browser.portolan-sdi.org/#/external/data.source.coop/portolan-mirrors/iceye-open-data/catalog.json) ·
+[Source repository](https://github.com/portolan-mirrors/iceye-open-data) ·
+[Report a problem](https://github.com/portolan-mirrors/iceye-open-data/issues) ·
+[Hosting repository](https://source.coop/portolan-mirrors/iceye-open-data)
 
-**`catalog/` is the published catalog.** Everything in it is published.
-Everything outside it never is. That boundary is the whole publish contract,
-and `tools/publish.py` has no flag or config key that widens it.
+This repository builds a [Portolan](https://www.portolan-sdi.org/) catalog of
+[ICEYE's SAR Open Data](https://registry.opendata.aws/iceye-opendata/): X-band
+SAR scenes in ten imaging modes (Spot, Spot Fine, Spot Precise, Spot
+Extended Area, Dwell, Dwell Fine, Dwell Precise, Stripmap, Scan, Scan Wide)
+and an interferometric stack over Tenerife. Each scene carries ICEYE's
+products: GRD (ground-range amplitude), SLC (complex slant-range image),
+CSI and VID (sub-aperture colour image and video), a quicklook, ICEYE's
+metadata JSON, and on a few scenes CPHD, SICD and SIDD. The catalog
+publishes to [Source Cooperative](https://source.coop/portolan-mirrors/iceye-open-data)
+at `https://data.source.coop/portolan-mirrors/iceye-open-data/catalog.json`.
 
-## Three kinds of file
+The product files (7.25 TB in 11,395 objects, December 2026) stay in
+ICEYE's public bucket `iceye-open-data-catalog` in `us-west-2`. The catalog
+links to them in place. This mirror hosts the STAC JSON, one stac-geoparquet
+item index per collection, footprint tiles, an overview mosaic per
+collection, styles, thumbnails and docs. The data is licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) by ICEYE. Contact:
+[nissim@radiant.earth](mailto:nissim@radiant.earth).
 
-| Kind | Where | Example |
-|---|---|---|
-| Tracked and published | inside `catalog/` | STAC JSON, `README.md`, `AGENTS.md`, thumbnails, logos |
-| Tracked, never published | outside `catalog/` | `tools/`, `tests/`, `docs/`, this README, `catalog.publish.yaml` |
-| Neither | gitignored | GeoParquet, COGs, PMTiles, credentials |
+## What the build does
 
-The data lives in object storage next to the published metadata. The
-repository references it by URL and never stores it.
+ICEYE's static STAC 1.0.0 catalog offers the same scenes three ways: one
+`iceye-sar` collection with every scene, ten collections by imaging mode
+(`iceye-sar-by-mode`), and one stack collection (`iceye-sar-by-stacks`)
+that adds 18 interferometric pair items. `tools/build.py` mirrors the mode
+and stack collections, each item once, and checks that every `iceye-sar`
+item is in one of them. It fails on a duplicate id, a vanished collection or
+an asset that names no object in the bucket listing. It then:
+
+- upgrades the items to STAC 1.1.0 and SAR extension v1.3.0, sets
+  `sar:product_type` per product asset, moves `raster:bands` to v2 `bands`
+  on the GRD asset, and drops the `sar.iceye.com` product-spec schemas,
+  which the items fail (they need `iceye:*` fields that only the product
+  JSON has). Upstream items fail STAC validation; these pass;
+- adds `file:size` from the bucket listing and a sha2-256 `file:checksum`
+  from `checksums.parquet`, and the COG media type only for GeoTIFFs that
+  passed `tools/cog_check.py` (`cogs.parquet`);
+- groups each collection's items by year and then UTC date, so no catalog
+  lists 20 or more children directly;
+- computes the extents (upstream gives a whole-world placeholder) and
+  summaries, and writes every README and AGENTS.md below the root from
+  `tools/docs.py`, with the counts computed and a claim check beside each.
 
 ## Layout
 
-| Path | What it is |
-|---|---|
-| `catalog/` | The published tree, synced 1:1 to object storage |
-| `catalog.publish.yaml` | Where it publishes, and under what public URL |
-| `tools/publish.py` | The sync. Dry run by default |
-| `tools/upload_data.py` | The data upload. Dry run by default |
-| `tests/` | The gates CI runs on every pull request |
-| `docs/conformance.md` | Any validator finding this catalog accepts, and why |
-| `SETUP.md` | The checklist. Delete it when you are done |
+| Path | Tracked | What |
+|---|---|---|
+| `catalog/` | yes | Root `catalog.json`, `README.md` and `AGENTS.md` (with placeholders), the logo, the collection thumbnails |
+| `tools/` | yes | Fetch, checksums, COG check, build, docs, overviews, indexes, thumbnails, sync, publish |
+| `sync/state.json` | yes | The sync record: the listing digest, the table digests, and per collection the items digest and `updated` |
+| `sources/` | no | The upstream STAC, the bucket listing, `checksums.parquet`, `cogs.parquet` |
+| `build/catalog/` | no | The published catalog: the above plus, in December 2026, 746 items, 2 group catalogs, 11 collections, 414 year and date catalogs, the generated docs, indexes, tiles and overviews |
 
-## Publish
+## Rebuild and publish
 
 ```bash
-python3 tools/publish.py            # dry run: what would change
-python3 tools/publish.py --confirm  # upload; needs AWS credentials
+PY=.venv/bin/python   # uv venv --python 3.12 .venv && uv pip install -r requirements.txt
+$PY tools/fetch_upstream.py    # sources/: STAC, listing, published tables
+$PY tools/checksums.py         # sha256 of new or replaced product files
+$PY tools/cog_check.py         # COG validation of new or replaced GeoTIFFs
+$PY tools/build.py             # build/catalog/: STAC and docs
+$PY tools/overviews.py         # build/overviews/: one quicklook mosaic per collection
+$PY tools/build_indexes.py     # items.parquet, footprints.pmtiles, overview, checksums
+$PY tests/run_all.py           # gates: tests, links, rashid, STAC schemas
+$PY tests/test_queries.py      # every documented query, against the build
 ```
 
-It never deletes. Removing a file from `catalog/` does not unpublish it, so
-delete the object yourself if that is what you meant.
+The tools also need GDAL (`gdalwarp`, `gdalbuildvrt`, `gdal_translate`,
+`gdal_edit.py`) and tippecanoe. Anonymous reads of ICEYE's bucket need no
+credentials; with `AWS_PROFILE` set globally, run them under
+`env -u AWS_PROFILE`.
 
-## Upload the data
+`checksums.parquet` holds the sha256 of every object under `data/` with
+its key, ETag and size. ICEYE uploaded almost every large file in parts
+(4,453 multipart ETags, 7.246 TB), so the ETags are not digests.
+`tools/checksums.py` streams through sha256 only the objects whose ETag or
+size changed. The first run streamed the whole archive, 7.25 TB, in about
+2.5 hours with 16 streams in us-west-2. The table is published at the
+catalog root, and `tools/fetch_upstream.py` starts from the published copy,
+as it does for `cogs.parquet`.
 
-The data is too large for git, so it lives outside `catalog/`.
-`tools/upload_data.py` carries it to the same bucket prefix. Set `data_dir` in
-`catalog.publish.yaml` to the directory that holds it.
+`tools/overviews.py` warps each scene's quicklook to Web Mercator (600 m
+pixels; 1,200 m for Scan, 2,400 m for Scan Wide, 20 m for the Tenerife
+stack) and mosaics them, newest on top, into a sparse COG with the
+`visual` and `overview` roles. A collection whose quicklooks did not
+change reuses the published overview after checking its checksum.
+
+After a style change, re-render the thumbnails with `tools/thumbnails.sh`
+(needs a running chiitiler) and look at each image. Then run
+`tools/build.py` and `tools/build_indexes.py` again, so the thumbnail
+checksums match the new bytes, and run the gates again. Commit the images.
+
+`tools/build.py` reads `sync/state.json`. A collection whose items match the
+recorded digest keeps its recorded `updated`, so it rebuilds byte for byte.
+CI writes to the real bucket (`write_prefix` in `catalog.publish.yaml`)
+with the org OIDC role. A maintainer publishes a docs or build change by
+hand through the Source Cooperative gateway with `source-coop` CLI
+credentials. The dry run uses the same endpoint and credentials as the
+upload, so it lists what the upload will change:
 
 ```bash
-python3 tools/upload_data.py            # dry run: what would change
-python3 tools/upload_data.py --confirm  # upload; needs AWS credentials
+(
+  eval "$(~/.cargo/bin/source-coop creds --format env)"
+  export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/iceye-open-data
+  export PUBLISH_ENDPOINT_URL=https://data.source.coop
+  env -u AWS_PROFILE $PY tools/publish.py              # dry run
+  env -u AWS_PROFILE $PY tools/publish.py --confirm    # upload
+)
 ```
 
-Both scripts share one set of rules. `upload_data.py` imports the sentinel
-guard, the content types, the change detection, and the upload pool from
-`publish.py`. It changes one thing, the directory it walks. Only the suffixes
-in its allow-list upload, so staged scratch files stay out of the bucket.
+The subshell keeps the Source Cooperative endpoint and credentials out of
+later commands, such as the next anonymous read of ICEYE's bucket.
 
-## Test
+## How this mirror stays current
+
+ICEYE says "new data is added frequently"
+([Registry of Open Data on AWS](https://registry.opendata.aws/iceye-opendata/))
+and states no schedule. So `.github/workflows/sync.yml` runs weekly, Mondays
+at 06:40 UTC, with no person or agent in the loop:
+
+1. **Probe.** `tools/sync.py probe` lists the whole bucket anonymously
+   (about 12 LIST requests) and hashes every key, ETag, size and
+   LastModified. When the hash equals `upstream_digest` in
+   `sync/state.json`, the run ends. It downloads nothing.
+2. **Prepare.** `tools/sync.py prepare` fetches the STAC files whose ETag
+   changed, hashes the new and replaced product files (`--max-tb 2`),
+   validates the new GeoTIFFs, and builds. The build hashes each
+   collection's items and compares the hash with the state, so it knows
+   which collections changed and gives only those a new `updated`. It
+   rebuilds the overviews of collections whose quicklooks changed and
+   reuses the published ones otherwise. It writes the new state.
+3. **Gate.** `tests/run_all.py`, the same gates as `ci.yml`.
+4. **Publish.** The job assumes the org role
+   `arn:aws:iam::939788573396:role/source-coop-portolan-mirrors` through
+   GitHub OIDC. It needs no repository secret. `tools/publish.py` uploads
+   only the files whose bytes changed, data before metadata.
+5. **Check.** `tests/test_queries.py --live` runs every documented query
+   and claim check against the bucket.
+6. **Commit.** A second job, with write access to the repository and no
+   cloud credentials, commits `sync/state.json` to `main`.
+
+A failed run opens the issue "Scheduled sync failed", or comments on it. A
+new upstream collection opens "Upstream lists a collection this mirror does
+not carry". Run the workflow by hand with `force` to rebuild without an
+upstream change, or with `dry_run` to see which collections changed.
+Locally:
 
 ```bash
-python3 tests/run_all.py
+env -u AWS_PROFILE $PY tools/sync.py probe
+env -u AWS_PROFILE $PY tools/sync.py prepare --dry-run
 ```
 
-| Gate | What it checks |
-|---|---|
-| `test_setup.py` | Template placeholders are all edited, or all untouched |
-| `test_links.py` | Every relative link and asset href resolves |
-| `test_publish.py` | Nothing outside `catalog/` can be uploaded |
-| `test_upload_data.py` | Only staged files with an allowed suffix upload |
-| `test_stac_valid.py` | Valid STAC 1.1.0 and declared extensions, via `stac-node-validator` |
-| `test_conformance.py` | Portolan conformance, via `rashid` |
+Things the sync does not do:
 
-Both validator gates fail when their tools are absent. CI installs both.
-For local runs, install them first (Node.js 22.12.0 or newer is required):
+- It does not adapt the build to a new upstream shape. A new asset key, a
+  duplicate id or a vanished collection fails the build, so the run fails
+  and opens the issue. A new collection is reported and not mirrored until
+  a maintainer adds it to `tools/site_config.py`.
+- It keeps no archive of earlier item indexes. ICEYE's archive only grows;
+  every item JSON stays published, and git keeps every state.
+- It does not render thumbnails, which need chiitiler and a person to look
+  at them. Re-render by hand (`tools/thumbnails.sh`) when a collection gains
+  scenes in new places, and commit them.
+- A failed run never commits. If it failed after `tools/publish.py` ran,
+  the bucket is ahead of git: the run saved the state it published from as
+  the `sync-state` artifact. Copy it to `sync/state.json`, commit it, and
+  run the workflow with `force`, which uploads only bytes that differ.
+- The first full hash of the archive is a bootstrap, done by hand in
+  us-west-2 and published with the catalog. The `--max-tb 2` guard makes a
+  runner that finds no published table fail instead of starting it.
+- GitHub disables a schedule after 60 days without repository activity. A
+  sync commits only when the upstream listing moved, so a long upstream
+  pause can lapse the schedule. Re-enable it from the Actions tab.
 
-```bash
-python -m pip install 'rashid>=0.5.2,<0.6.0'
-npm install --global stac-node-validator@2.0.0
-```
+## Checks
 
-## What this template does not decide
-
-How a published catalog points back at the repository that maintains it. Three
-encodings are in use across real catalogs and none is standardized, so this
-template ships none of them rather than freezing one in by default. The
-tradeoffs are in
-[portolan-spec#145](https://github.com/portolan-sdi/portolan-spec/issues/145)
-and in the
-[git-backed catalogs guidance](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/git-backed-catalogs.md).
-
-## License
-
-Apache-2.0, covering the tooling in this repository. The data you catalog
-carries its own license, which belongs in `catalog/README.md`.
+- `ci.yml` builds the catalog from the upstream STAC on every pull request
+  and runs the unit tests, rashid, stac-node-validator and the link check.
+- `docs-check.yml` reads the published docs from the bucket and runs every
+  SQL block and claim check in them against the published item indexes,
+  weekly and after each push to `main`. It keeps one issue open while a
+  query fails.
+- `links.yml` runs the Portolan link checker.
+- `sync.yml` keeps the mirror current (above).

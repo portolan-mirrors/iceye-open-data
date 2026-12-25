@@ -1,33 +1,32 @@
 # What publishes, and where.
 #
-# Everything under publish_dir is synced 1:1 to write_prefix. Data files are
-# never placed under publish_dir, so they cannot be published by accident.
+# Everything under publish_dir is synced 1:1 to write_prefix. Upstream data
+# is never placed under publish_dir: the product files stay in ICEYE's bucket.
 #
-# TODO(setup): replace the three sentinel values below. tools/publish.py
-# refuses to upload while any of them is unchanged.
+# This repository publishes build/catalog/, which tools/build.py generates
+# from catalog/ (tracked metadata and docs) and ICEYE's STAC. The derived
+# files in build/catalog/ (items.parquet, footprints.pmtiles, overview.tif,
+# the checksum and COG tables) are small and publish with the metadata.
 
-# The S3 URI uploads are written to. Copy it from your storage provider.
-write_prefix: s3://EXAMPLE-BUCKET/EXAMPLE-PREFIX
+# The S3 URI uploads are written to: the real bucket behind Source
+# Cooperative, as portolan-mirrors/firms-catalog writes it. CI reaches it with
+# the org-wide OIDC role (arn:aws:iam::939788573396:role/source-coop-portolan-mirrors)
+# and the default AWS endpoint. A maintainer with source-coop CLI credentials
+# writes through the gateway instead: set PUBLISH_WRITE_PREFIX to
+# s3://portolan-mirrors/iceye-open-data and PUBLISH_ENDPOINT_URL to
+# https://data.source.coop (see README.md). Both doors reach the same bytes.
+write_prefix: s3://us-west-2.opendata.source.coop/portolan-mirrors/iceye-open-data
 
 # The public base URL that serves write_prefix. Every href in the catalog is
 # built from this, so it goes in the STAC JSON and write_prefix does not.
-public_base: https://example.invalid/EXAMPLE-PREFIX
+public_base: https://data.source.coop/portolan-mirrors/iceye-open-data
 
 region: us-west-2
 
 # The named AWS profile the publisher uses. Optional. Leave it commented out
-# to use the default boto3 session. Source Cooperative issues per-account
-# credentials, so set the profile name you stored them under.
+# to use the default boto3 session.
 # profile: my-source-coop-profile
 
 # The directory that IS the published catalog, synced 1:1 to write_prefix.
 # Nothing outside it is ever uploaded.
-publish_dir: catalog
-
-# The staging directory that holds data files, read by tools/upload_data.py.
-# Optional. Leave it commented out if you stage no data. tools/publish.py
-# never reads this key, so setting it does not widen the publish boundary.
-# Data files are too large for git, so keep this directory out of the
-# repository or ignored by it. Only the suffixes in PUBLISHABLE_SUFFIXES
-# upload. See the allow-list in tools/upload_data.py.
-# data_dir: ../catalog-staging
+publish_dir: build/catalog

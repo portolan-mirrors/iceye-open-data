@@ -2,15 +2,21 @@
   "type": "Catalog",
   "stac_version": "1.1.0",
   "stac_extensions": [
-    "https://schemas.portolan-sdi.org/portolan/v0.2.0/schema.json"
+    "https://schemas.portolan-sdi.org/portolan/v0.3.0/schema.json"
   ],
-  "id": "example-catalog",
-  "title": "Example Catalog",
-  "description": "TODO(setup): one or two sentences saying what this catalog holds, who produced the data, and who it is for. A person and an agent both read this first.",
+  "id": "iceye-open-data",
+  "title": "ICEYE SAR Open Data (X-band SAR)",
+  "description": "A Portolan mirror of ICEYE's open X-band synthetic aperture radar archive: spotlight, strip and scan scenes from the ICEYE constellation, each with its GRD and quicklook and usually its SLC, plus an interferometric stack over Tenerife. The product files stay in ICEYE's AWS bucket and are linked in place. Start at the [README](README.md); agents read the [agent guide](AGENTS.md).",
   "links": [
     {
       "rel": "root",
       "href": "./catalog.json",
+      "type": "application/json",
+      "title": "ICEYE SAR Open Data (X-band SAR)"
+    },
+    {
+      "rel": "self",
+      "href": "https://data.source.coop/portolan-mirrors/iceye-open-data/catalog.json",
       "type": "application/json"
     },
     {
@@ -26,14 +32,40 @@
       "title": "Catalog agent guide"
     },
     {
+      "rel": "icon",
+      "href": "./_assets/logo.png",
+      "type": "image/png",
+      "title": "ICEYE SAR Open Data mirror"
+    },
+    {
+      "rel": "license",
+      "href": "https://creativecommons.org/licenses/by/4.0/",
+      "type": "text/html",
+      "title": "Creative Commons Attribution 4.0 International"
+    },
+    {
+      "rel": "via",
+      "href": "https://registry.opendata.aws/iceye-opendata/",
+      "type": "text/html",
+      "title": "ICEYE Open Data on the Registry of Open Data on AWS"
+    },
+    {
+      "rel": "canonical",
+      "href": "https://iceye-open-data-catalog.s3.amazonaws.com/catalog.json",
+      "type": "application/json",
+      "title": "Upstream static STAC catalog (ICEYE)"
+    },
+    {
       "rel": "vcs",
-      "href": "https://github.com/TODO(setup)",
+      "href": "https://github.com/portolan-mirrors/iceye-open-data",
+      "type": "text/html",
       "title": "Source repository"
     },
     {
       "rel": "issues",
-      "href": "https://github.com/TODO(setup)/issues",
-      "title": "Issue tracker"
+      "href": "https://github.com/portolan-mirrors/iceye-open-data/issues",
+      "type": "text/html",
+      "title": "Report a problem"
     }
   ]
 }
