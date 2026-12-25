@@ -342,9 +342,13 @@ def describe_asset(cid: str, key: str, asset: dict) -> dict:
         a.setdefault("title", key)
         if "data" in a.get("roles", []) and a.get("type") != cfg.COG_TYPE:
             a["roles"] = ["data", "source"]
-    # A title says COG only for a file that passed the check.
+    # A title says COG only for a file that passed the check, and names a
+    # plain GeoTIFF as one.
     if a.get("type") == cfg.GEOTIFF_TYPE and a.get("title"):
-        a["title"] = a["title"].replace(", COG", ", GeoTIFF")
+        if ", COG" in a["title"]:
+            a["title"] = a["title"].replace(", COG", ", GeoTIFF")
+        elif "GeoTIFF" not in a["title"]:
+            a["title"] += " (GeoTIFF)"
     return a
 
 
@@ -546,12 +550,17 @@ def item_assets(items: list[dict]) -> dict:
                 t = {k: a[k] for k in ("title", "description", "type", "roles",
                                        "sar:product_type") if k in a}
                 prev = out.get(key)
-                if prev is not None and prev.get("type") != t.get("type"):
-                    # Mixed COG and plain GeoTIFF: say neither in the template.
+                if prev is None:
+                    out[key] = t
+                elif prev.get("type") != t.get("type") or prev.get("title") != t.get("title"):
+                    # Mixed COG and plain GeoTIFF: say neither in the
+                    # template, whatever the item order, and keep only the
+                    # roles every one of them has (overview for quicklooks).
                     prev.pop("type", None)
-                    prev["roles"] = ["data"]
-                    continue
-                out.setdefault(key, t)
+                    if "title" in prev:
+                        prev["title"] = prev["title"].replace(", COG", "").replace(", GeoTIFF", "")
+                if prev is not None:
+                    prev["roles"] = [r for r in prev.get("roles", []) if r in t.get("roles", [])]
     return dict(sorted(out.items()))
 
 

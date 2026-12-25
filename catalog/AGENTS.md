@@ -160,8 +160,10 @@ finds none: warp first.
   read dates in UTC: `datetime` is a `TIMESTAMP WITH TIME ZONE`, and
   DuckDB's `year()` uses the session time zone.
 - The asset keys hold `-`. In DuckDB, quote them: `assets."grd-cog".href`.
-- The upstream `iceye-sar` collection links every item again. Counting from
-  it double-counts against the mode collections. This mirror does not
+- The upstream `iceye-sar` collection links every scene again, but not the
+  Tenerife pair products, which only the stack collection holds. Counting
+  from it double-counts scenes against the mode collections and misses the
+  pairs. This mirror does not
   publish it. Upstream item links that are not items: @DANGLING@.
 - ICEYE says the open data "may contain example datasets that are
   experimental" ([open data](https://sar.iceye.com/latest/opendata/opendata/)).

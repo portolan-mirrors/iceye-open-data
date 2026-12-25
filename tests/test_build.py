@@ -53,6 +53,18 @@ q = build.describe_asset("iceye-sar-spot", "qlk-cog", {"href": BASE + "k", "type
 check("COG" not in q["title"] and q["roles"] == ["overview"],
       f"an unchecked quicklook is titled GeoTIFF and stays an overview: {q}")
 
+pair = build.describe_asset("iceye-sar-stack-tenerife", "cca",
+                            {"href": BASE + "k", "type": cfg.GEOTIFF_TYPE,
+                             "title": "Colorized Change of Amplitude (CCA)", "roles": ["data"]})
+check(pair["title"].endswith("(GeoTIFF)"), f"a plain GeoTIFF says so: {pair['title']}")
+
+cog_q = {"assets": {"qlk-cog": build.describe_asset("c", "qlk-cog", {"href": BASE + "a", "type": cfg.COG_TYPE})}}
+tif_q = {"assets": {"qlk-cog": build.describe_asset("c", "qlk-cog", {"href": BASE + "b", "type": cfg.GEOTIFF_TYPE})}}
+for order in ([cog_q, tif_q], [tif_q, cog_q]):
+    t = build.item_assets(order)["qlk-cog"]
+    check("type" not in t and "COG" not in t["title"] and "GeoTIFF" not in t["title"]
+          and t["roles"] == ["overview"], f"a mixed template names no format, keeps overview: {t}")
+
 missing = st.stamp("X", "qlk-cog", {"href": BASE + "data/none.tif"})
 check("file:size" not in missing and st.missing_objects, "an absent object is reported")
 

@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+import build  # noqa: E402
 import site_config as cfg  # noqa: E402
 
 CAT = ROOT / "build" / "catalog"
@@ -59,21 +60,21 @@ def walk(path: Path, errors: list[str], items: list[dict] | None = None) -> list
 
 
 def unhashed_allowed() -> set[str]:
-    """Hrefs that may lack a checksum when ALLOW_UNHASHED=1: objects under
+    """Bucket keys that may lack a checksum when ALLOW_UNHASHED=1: objects under
     data/ (the prefix tools/checksums.py hashes) that the published table
     does not cover at their listed ETag and that were modified after the
     listing the table was completed from (its `listed_at`). Without a
     complete table, none."""
     if os.environ.get("ALLOW_UNHASHED") != "1":
         return set()
-    import checksums
+    import checksums  # pyarrow, only when the exemption is asked for
     since = checksums.listed_at(ROOT / "sources" / "checksums.parquet")
     if since is None:
         print("note   no complete published checksum table; nothing is excused")
         return set()
     sums = checksums.read_table(ROOT / "sources" / "checksums.parquet")
     listing = json.loads((ROOT / "sources" / "listing.json").read_text())
-    return {cfg.UPSTREAM_BASE + r["key"] for r in listing
+    return {r["key"] for r in listing
             if r["key"].startswith("data/") and r["last_modified"] >= since
             and (r["key"] not in sums or sums[r["key"]]["etag"] != r["etag"])}
 
@@ -86,7 +87,7 @@ def check_item_assets(items: list[dict], allowed: set[str]) -> list[str]:
             if not isinstance(a.get("file:size"), int) or a["file:size"] <= 0:
                 bad.append(f"{it['id']} {key}: no file:size")
             if not SHA256.fullmatch(str(a.get("file:checksum", ""))):
-                if a["href"] in allowed:
+                if build.upstream_key(a["href"]) in allowed:
                     excused += 1
                 else:
                     bad.append(f"{it['id']} {key}: no sha2-256 file:checksum")
