@@ -39,6 +39,37 @@ with tempfile.TemporaryDirectory() as tmp:
           and text.count('<MDI key="STATISTICS_MEAN">2</MDI>') == 1,
           "grey stats on the three colour bands, alpha stats on the fourth")
 
+# statistics() over a raster that the block size does not divide, with a
+# fully transparent block and masked pixels whose grey value is not 0.
+import numpy as np  # noqa: E402
+import rasterio  # noqa: E402
+import warnings  # noqa: E402
+
+warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "m.tif"
+    grey = np.arange(7 * 5, dtype=np.uint8).reshape(7, 5) + 1
+    alpha = np.zeros((7, 5), np.uint8)
+    alpha[0:2, 0:2] = 255
+    alpha[5:7, 3:5] = 255
+    alpha[3, 4] = 255
+    with rasterio.open(path, "w", driver="GTiff", width=5, height=7, count=2,
+                       dtype="uint8") as dst:
+        dst.write(grey, 1)
+        dst.write(alpha, 2)
+    g, a = ov.statistics(path, step=3)
+    valid = grey[alpha > 0].astype(float)
+    check(abs(float(g["STATISTICS_MEAN"]) - valid.mean()) < 1e-9, f"masked mean: {g}")
+    check(abs(float(g["STATISTICS_STDDEV"]) - valid.std()) < 1e-9, f"masked stddev: {g}")
+    check(float(g["STATISTICS_MINIMUM"]) == valid.min()
+          and float(g["STATISTICS_MAXIMUM"]) == valid.max(), f"masked range: {g}")
+    check(abs(float(g["STATISTICS_VALID_PERCENT"]) - 100 * valid.size / 35) < 1e-3,
+          f"valid percent over the whole raster: {g}")
+    af = alpha.astype(float)
+    check(abs(float(a["STATISTICS_MEAN"]) - af.mean()) < 1e-9
+          and abs(float(a["STATISTICS_STDDEV"]) - af.std()) < 1e-9, f"alpha over all pixels: {a}")
+
 for e in errors:
     print(f"error  {e}")
 if errors:

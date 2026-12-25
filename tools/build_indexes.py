@@ -151,7 +151,8 @@ def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
         "description": (
             f"The {info['scenes']} scenes' quicklooks (QLK) warped to Web "
             f"Mercator at {info['pixel_m']} m per pixel and mosaicked, "
-            "newest on top, as 8-bit grey with an alpha band. A whole-extent "
+            "newest on top, as 8-bit RGBA: the grey value in the red, green "
+            "and blue bands, transparency in the fourth. A whole-extent "
             "preview: a 5 km scene is a few pixels at world scale. Read one "
             "scene's GRD for detail."),
         "roles": ["visual", "overview"],

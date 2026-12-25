@@ -155,7 +155,7 @@ def summarize(n: int, total: float, squares: float, lo: float, hi: float,
             "STATISTICS_VALID_PERCENT": f"{valid_percent:.6g}"}
 
 
-def statistics(vrt: Path) -> tuple[dict, dict]:
+def statistics(vrt: Path, step: int = 4096) -> tuple[dict, dict]:
     """Exact statistics of the grey band over the pixels the alpha band
     marks valid, and of the alpha band over every pixel, read block by
     block (the mosaic is mostly empty)."""
@@ -165,7 +165,6 @@ def statistics(vrt: Path) -> tuple[dict, dict]:
     n = total = squares = 0.0
     lo, hi = 255.0, 0.0
     alpha_sum = alpha_sq = 0.0
-    step = 4096
     with rasterio.open(vrt) as src:
         pixels = src.width * src.height
         for row in range(0, src.height, step):
