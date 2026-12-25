@@ -1,0 +1,75 @@
+{
+  "collections": {
+    "iceye-sar-dwell": {
+      "items": 140,
+      "items_digest": "ef805711d454cf047c9b545424c574a70acd3384658f3e3911d199b169192bed",
+      "source_updated": "2026-12-16T09:59:37Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-dwell-fine": {
+      "items": 107,
+      "items_digest": "7d0a0f5089cba5462c7a0c38e1afd5c165e94905a3676a3da7a8bea82ccd7763",
+      "source_updated": "2026-12-16T09:53:50Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-dwell-precise": {
+      "items": 62,
+      "items_digest": "c5328853626983b8f688cd3bf8e8159d813305af40eefda5cc11002445751157",
+      "source_updated": "2026-12-16T09:55:36Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-scan": {
+      "items": 32,
+      "items_digest": "a150360fc2628a04e52aef274db7dca60ba1a6d900e8d6bfa7c08dabe4903f3a",
+      "source_updated": "2026-12-16T10:00:41Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-scan-wide": {
+      "items": 9,
+      "items_digest": "8a195ef8b53a2d36cb4714414d02f9cfb0cec6eff60705835860e6812596534f",
+      "source_updated": "2026-12-16T09:59:53Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-spot": {
+      "items": 31,
+      "items_digest": "36394cfb87aa0f1e08464f2f00ddbf30a68c5e51f45d133b57287ca14d86beae",
+      "source_updated": "2026-12-16T10:06:40Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-spot-extended-area": {
+      "items": 86,
+      "items_digest": "e9fb38219d3c48cb44e58af4a72b5e6733fc35ccc5611f7435e64a1c1177d73f",
+      "source_updated": "2026-12-16T10:02:43Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-spot-fine": {
+      "items": 85,
+      "items_digest": "59e3a94756ad3f06fe1c477835c46e8bc483ee8a755c04764ca210caa530d85f",
+      "source_updated": "2026-12-16T10:04:48Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-spot-precise": {
+      "items": 34,
+      "items_digest": "e9dc4d89ec0012777660c182a805e5a0a966f56f613b824c8b4faa761730c173",
+      "source_updated": "2026-12-16T10:05:42Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-stack-tenerife": {
+      "items": 37,
+      "items_digest": "d9ac7d5be59ec7aa5f0122b87b76953a122a30662bc623edd217e5020aa67342",
+      "source_updated": "2026-12-16T10:11:45Z",
+      "updated": "2026-12-25T04:19:46Z"
+    },
+    "iceye-sar-stripmap": {
+      "items": 123,
+      "items_digest": "d9a421724a29024af3e6fa783fa2c31414ed5d3c37ef5da2da1ad80910c686d4",
+      "source_updated": "2026-12-16T10:10:42Z",
+      "updated": "2026-12-25T04:19:46Z"
+    }
+  },
+  "tables": {
+    "checksums.parquet": "d58195dcd506f2fdd5177072bc5bd138eed4873ee7527fd84ff107f2b2573ddb",
+    "cogs.parquet": "882ef854fc1eb12c90bb9853c6eb79ce1c23e015ad14398db6b55f888c80ec6f"
+  },
+  "upstream_digest": "af74d42f4e7a86feb4fcbc957a5b6cfe6eef46d150912e0ced157405f13dc3f8"
+}

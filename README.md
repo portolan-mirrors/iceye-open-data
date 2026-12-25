@@ -111,7 +111,7 @@ its key, ETag and size. ICEYE uploaded almost every large file in parts
 (4,453 multipart ETags, 7.246 TB), so the ETags are not digests.
 `tools/checksums.py` streams through sha256 only the objects whose ETag or
 size changed. The first run streamed the whole archive, 7.25 TB, in about
-2.5 hours with 16 streams in us-west-2. The table is published at the
+2.4 hours (143 minutes on 2026-12-25) with 16 streams in us-west-2. The table is published at the
 catalog root, and `tools/fetch_upstream.py` starts from the published copy,
 as it does for `cogs.parquet`.
 
