@@ -249,13 +249,30 @@ def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
               "ORDER BY datetime DESC;", "```", ""]
     lim = []
     missing_slc = sum(1 for it in sc if "slc-cog" not in it["assets"])
-    if missing_slc:
+    if missing_slc == len(sc):
+        lim.append("No scene here has an SLC: no phase, so no interferometry "
+                   "or coherent change detection from this mode.")
+    elif missing_slc:
         lim.append(f"{plural(missing_slc, 'scene')} {'has' if missing_slc == 1 else 'have'} "
                    "no SLC, so no phase for interferometry.")
+    no_csi = sum(1 for it in sc if "csi-cog" not in it["assets"])
+    if 0 < no_csi < len(sc):
+        lim.append(f"{plural(no_csi, 'scene')} {'lacks' if no_csi == 1 else 'lack'} the CSI "
+                   "and VID sub-aperture products.")
+    suffixed = sorted({c for c in (mode_code(it) for it in sc) if re.search(r"\dL$", c)})
+    if suffixed:
+        lim.append("ICEYE's imaging-mode page does not define the suffixes "
+                   f"of the processing-mode codes {', '.join(f'`{c}`' for c in suffixed)}; "
+                   "they appear to be look counts.")
     if cfg.COLLECTIONS[cid]["about"] is None:
         lim.append("ICEYE does not document this mode's scene size or resolution.")
-    lim.append("The rest, the license (CC BY 4.0, attribution to ICEYE) and "
-               f"the provenance are in the [group README]({group_link(cid, 'README.md')}).")
+    lim.append("The GRD has ground control points, not a geotransform: warp "
+               "it before overlaying it on a map (catalog agent guide, "
+               "coordinate reference systems).")
+    lim.append("Limitations shared by every mode, the license (CC BY 4.0, "
+               "attribution to ICEYE) and the provenance: "
+               f"[group README]({group_link(cid, 'README.md')}). The item-index "
+               f"columns: [catalog agent guide]({cfg.source_url('AGENTS.md')}).")
     lines += ["## Limitations", "", *[f"- {x}" for x in lim], ""]
     return "\n".join(lines)
 
@@ -639,6 +656,12 @@ COLUMN_NOTES = {
     "source_images": "Pair items: the two ICEYE image ids it was made from.",
     "stack": "Pair items: the stack name, `tenerife`.",
 }
+def column_note(name: str) -> str:
+    """One column's meaning, for table:columns. The frequency values are
+    listed only in the root guide, where a claim check keeps them right."""
+    return COLUMN_NOTES.get(name, "New upstream field, not yet described.")
+
+
 TOP_COLUMNS = ["type", "stac_version", "stac_extensions", "id", "geometry",
                "bbox", "links", "assets", "collection"]
 
@@ -723,7 +746,7 @@ def fill_root(name: str, text: str, built: dict[str, list[dict]], counts: dict) 
         "@COLLECTIONS@": table(["Collection", "Id", "Items", "Acquired (UTC)"], rows),
         "@ITEM_INDEXES@": ",\n  ".join(sql_str(items_url(c)) for c in built),
         "@COLUMNS@": table(["Column", "Meaning"], [
-            [f"`{c}`", notes.get(c, "New upstream field, not yet described.")]
+            [f"`{c}`", notes.get(c) or column_note(c)]
             for c in TOP_COLUMNS + [p for p in props if p not in TOP_COLUMNS]]),
         "@DANGLING@": skipped_links(dangling, counts.get("summary files linked as items", [])),
     }

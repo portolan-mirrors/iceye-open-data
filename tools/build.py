@@ -664,12 +664,19 @@ def build_collection(cid: str, items: list[dict], years: list[str],
             "roles": ["collection-mirror"],
         },
     }
-    if (TRACKED / cfg.collection_path(cid) / "thumbnail.png").exists():
+    thumb = TRACKED / cfg.collection_path(cid) / "thumbnail.png"
+    if thumb.exists():
+        # PNG IHDR: width and height are the big-endian words at 16 and 20.
+        head = thumb.read_bytes()[16:24]
+        w, h = int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
+        shape = ("" if abs(w / h - 1.5) < 0.02 else
+                 " The frame is taller than the 3:2 card, so the scenes "
+                 "nearest the poles are not cut off.")
         assets["thumbnail"] = {
             "href": "./thumbnail.png", "type": "image/png",
             "title": f"Scene footprints, {meta['name']}",
             "description": "The default style over a basemap, framed on "
-                           "the collection extent.",
+                           "the collection extent." + shape,
             "roles": ["thumbnail"],
         }
     for i, st in enumerate(styles):

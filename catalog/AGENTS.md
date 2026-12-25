@@ -93,11 +93,11 @@ WHERE item_type IS NULL AND platform <> 'ICEYE-' || split_part(id, '_', 5)
 
 The COGs answer HTTP range requests and send CORS headers, so GDAL,
 rasterio and browsers read windows and overviews without downloading the
-file. In this archive a GRD is 84 MB to 3.8 GB and an SLC 0.3 to 50 GB
-(the bucket listing, December 2026). Read an overview level, not the full
-image:
+file. In this archive every GRD is between 80 MB and 4 GB and every SLC
+between 0.3 and 50 GB (`file:size`, checked below). Read an overview
+level, not the full image:
 
-<!-- claim check: GRD and SLC sizes as stated above (80 MB to 4 GB, 0.3 to 50 GB)
+<!-- claim check: every GRD between 80 MB and 4 GB, every SLC between 0.3 and 50 GB, as stated above
 SELECT id FROM read_parquet([
   @ITEM_INDEXES@
 ], union_by_name = true)
@@ -121,9 +121,10 @@ with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", AWS_NO_SIGN_REQUEST=
 
 ## Coordinate reference systems
 
-Every GRD, SLC and QLK in the bucket (728, 687 and 728 files, checked with
-`gdalinfo` in December 2026) is georeferenced by **ground control points**
-in WGS 84, with no geotransform. GDAL and rasterio read them, and
+ICEYE's GRD, SLC and QLK files are georeferenced by **ground control
+points** in WGS 84, with no geotransform: every one of them was checked
+with `gdalinfo` when this mirror was first built, and scenes added since
+are not re-checked. GDAL and rasterio read them, and
 `gdalwarp -t_srs EPSG:4326` (or any target) resamples them onto a map grid.
 A tool that needs a geotransform (reads only an origin and a pixel size)
 finds none: warp first.

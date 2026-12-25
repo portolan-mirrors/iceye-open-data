@@ -36,6 +36,7 @@ from stac_geoparquet.arrow import parse_stac_items_to_arrow, to_parquet
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+import docs  # noqa: E402
 import site_config as cfg  # noqa: E402
 
 OUT = ROOT / "build" / "catalog"
@@ -81,13 +82,29 @@ def absolute_links(path: Path, item: dict) -> dict:
     return out
 
 
-def write_items_parquet(cdir: Path, items: list[tuple[Path, dict]]) -> None:
+def write_items_parquet(cdir: Path, items: list[tuple[Path, dict]]) -> pq.ParquetFile:
     out = cdir / "items.parquet"
     table = parse_stac_items_to_arrow([absolute_links(p, i) for p, i in items])
     to_parquet(table, out)
-    rows = pq.ParquetFile(out).metadata.num_rows
-    if rows != len(items):
-        raise SystemExit(f"{out}: {rows} rows for {len(items)} items")
+    pf = pq.ParquetFile(out)
+    if pf.metadata.num_rows != len(items):
+        raise SystemExit(f"{out}: {pf.metadata.num_rows} rows for {len(items)} items")
+    return pf
+
+
+def describe_table(coll: dict, pf: pq.ParquetFile) -> None:
+    """Put the item index's columns, from the file written, on its asset
+    (table extension), described as in the root agent guide."""
+    schema = pf.schema_arrow
+    asset = coll["assets"]["items"]
+    asset["table:row_count"] = pf.metadata.num_rows
+    asset["table:primary_geometry"] = "geometry"
+    asset["table:columns"] = [
+        {"name": f.name, "type": str(f.type).split("<")[0],
+         "description": docs.column_note(f.name)}
+        for f in schema]
+    if cfg.TABLE_EXT not in coll["stac_extensions"]:
+        coll["stac_extensions"].append(cfg.TABLE_EXT)
 
 
 def centroid(geom: dict) -> list[float]:
@@ -191,7 +208,7 @@ def main() -> int:
         if len(items) != changes[cid]["items"]:
             raise SystemExit(f"{cid}: {len(items)} item files, the build "
                              f"made {changes[cid]['items']}")
-        write_items_parquet(cdir, items)
+        describe_table(coll, write_items_parquet(cdir, items))
         write_footprints(cdir, items)
         add_overview(cdir, coll, changes[cid]["overview_digest"])
         stamp_assets(cdir, coll)

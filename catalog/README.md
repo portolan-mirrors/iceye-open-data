@@ -3,13 +3,15 @@
 [Open in data browser](https://browser.portolan-sdi.org/#/external/data.source.coop/portolan-mirrors/iceye-open-data/catalog.json) · [Source repository](https://github.com/portolan-mirrors/iceye-open-data) · [Report a problem](https://github.com/portolan-mirrors/iceye-open-data/issues) · [Hosting repository](https://source.coop/portolan-mirrors/iceye-open-data)
 
 [ICEYE](https://www.iceye.com/) operates a constellation of small X-band
-synthetic aperture radar (SAR) satellites. Radar images the ground through
-cloud and at night, so the scenes here show ports, airfields, cities,
-glaciers, floods and farmland whatever the weather. Through its
+synthetic aperture radar (SAR) satellites, which image the ground
+"regardless of time of day or weather conditions". Through its
 [Open Data initiative](https://www.iceye.com/open-data-initiative), ICEYE
-publishes a curated sample of its archive "to support research, innovation,
-and education", in an AWS bucket with a static STAC catalog
+publishes "a curated selection of SAR imagery" "to promote research,
+innovation, and education", in an AWS bucket with a static STAC catalog;
+ICEYE names "natural disasters, climate monitoring, infrastructure, and
+more" as what the imagery informs
 ([Registry of Open Data on AWS](https://registry.opendata.aws/iceye-opendata/)).
+The items carry no place names or subjects: find scenes by footprint.
 
 This catalog is a Portolan mirror of that archive. Each scene is a STAC item
 whose assets are ICEYE's product files: the GRD (ground-range amplitude), the
