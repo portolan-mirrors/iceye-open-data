@@ -118,9 +118,13 @@ def product_counts(items: list[dict]) -> list[tuple[str, str, int]]:
 
 
 def product_claim(cid: str, counts: list[tuple[str, str, int]]) -> str:
-    conds = " OR ".join(
-        f"count(assets.\"{k}\") <> {n}" for k, _, n in counts)
-    return (f"<!-- claim check: the product table above\n"
+    """Fails when an item index disagrees with the product counts given,
+    zeros included. A product no item has is not a column of the assets
+    struct, so the query reads the assets as JSON."""
+    def has(k: str) -> str:
+        return f"json_extract_string(to_json(assets), '$.\"{k}\".href') IS NOT NULL"
+    conds = " OR ".join(f"count(*) FILTER (WHERE {has(k)}) <> {n}" for k, _, n in counts)
+    return (f"<!-- claim check: the product counts above\n"
             f"SELECT count(*) FROM read_parquet('{items_url(cid)}')\n"
             f"HAVING {conds}\n-->")
 
@@ -165,17 +169,6 @@ def collection_description(cid: str, items: list[dict]) -> str:
             f"The [agent guide](AGENTS.md) has the recipes.")
 
 
-def item_path(cid: str, item: dict) -> str:
-    """The item JSON's path in the catalog (tools/build.py's layout)."""
-    d = item_date(item)
-    return f"{cfg.collection_path(cid)}/{d[:4]}/{d}/{item['id']}/{item['id']}.json"
-
-
-def item_date(item: dict) -> str:
-    # tools/build.py writes every time in UTC with a Z.
-    return item_time(item)[:10]
-
-
 def newest(items: list[dict], n: int = 5) -> list[dict]:
     return sorted(scenes(items), key=lambda it: (item_time(it), it["id"]))[-n:][::-1]
 
@@ -187,16 +180,6 @@ def newest_claim(cid: str, rows: list[dict]) -> str:
             f"  SELECT id, datetime FROM read_parquet('{items_url(cid)}')\n"
             "  ORDER BY datetime DESC, id DESC LIMIT "
             f"{len(rows)})\nHAVING ids <> [{ids}]\n-->")
-
-
-def counts_claim(cid: str, what: str, expr: str, counts: dict) -> str:
-    rows = ", ".join(f"({sql_str(k)}, {n})" for k, n in sorted(counts.items()))
-    return (f"<!-- claim check: {what}\n"
-            f"WITH claim(k, n) AS (VALUES {rows}),\n"
-            f"data AS (SELECT {expr} AS k, count(*) AS n\n"
-            f"  FROM read_parquet('{items_url(cid)}') WHERE item_type IS NULL GROUP BY 1)\n"
-            "SELECT * FROM claim FULL JOIN data USING (k)\n"
-            "WHERE claim.n IS DISTINCT FROM data.n\n-->")
 
 
 def inline_counts(counts: dict, fmt=str) -> str:
@@ -238,7 +221,9 @@ def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
              f"{plural(len(plats), 'ICEYE satellite')}. Products: "
              f"{product_sentence(sc)}. The files stay in ICEYE's bucket "
              f"([upstream collection]({cfg.UPSTREAM_BASE}collections/{cid}.json)); "
-             "the [agent guide](AGENTS.md) has the recipes.", ""]
+             "the [agent guide](AGENTS.md) has the recipes.", "",
+             product_claim(cid, [(k, lbl, sum(1 for it in sc if k in it["assets"]))
+                                 for k, lbl in PRODUCT_ROWS]), ""]
     top = newest(items, 10)
     rows = []
     for it in top:
@@ -255,7 +240,7 @@ def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
               inline_counts(years) + " (the year and date subcatalogs).", "",
               year_claim(cid, items), ""]
     keys = [k for k, _ in PRODUCT_ROWS if all(k in it["assets"] for it in sc)]
-    cols = ", ".join(f'assets."{k}".href AS {k.split("-")[0]}' for k in keys[:3])
+    cols = ", ".join(f'assets."{k}".href AS {k.split("-")[0]}' for k in keys)
     lines += ["## Quickstart", "",
               "Each scene with the files every scene here has (DuckDB):", "",
               "```sql",
