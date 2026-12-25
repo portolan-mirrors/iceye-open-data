@@ -161,10 +161,13 @@ change:
 #   credential_process = source-coop creds
 #   endpoint_url = https://data.source.coop
 #   region = us-west-2
-export PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/iceye-open-data
-export PUBLISH_ENDPOINT_URL=https://data.source.coop
-AWS_PROFILE=source-coop-proxy $PY tools/publish.py              # dry run
-AWS_PROFILE=source-coop-proxy $PY tools/publish.py --confirm    # upload
+(
+  export AWS_PROFILE=source-coop-proxy \
+    PUBLISH_WRITE_PREFIX=s3://portolan-mirrors/iceye-open-data \
+    PUBLISH_ENDPOINT_URL=https://data.source.coop
+  $PY tools/publish.py              # dry run
+  $PY tools/publish.py --confirm    # upload
+)
 ```
 
 The subshell keeps the Source Cooperative endpoint and credentials out of
@@ -183,10 +186,11 @@ at 06:40 UTC, with no person or agent in the loop:
    `sync/state.json`, the run ends. It downloads nothing.
 2. **Prepare.** `tools/sync.py prepare` fetches the STAC files whose ETag
    changed, hashes the new and replaced product files (`--max-tb 2`),
-   validates the new GeoTIFFs, and builds. The build hashes each
+   validates the new GeoTIFFs, renders the `visual` of each new or replaced
+   GRD (`tools/visuals.py`), and builds. The build hashes each
    collection's items and compares the hash with the state, so it knows
    which collections changed and gives only those a new `updated`. It
-   rebuilds the overviews of collections whose quicklooks changed and
+   rebuilds the overviews of collections whose visuals changed and
    reuses the published ones otherwise. It writes the new state.
 3. **Gate.** `tests/run_all.py`, the same gates as `ci.yml`.
 4. **Publish.** The job assumes the org role

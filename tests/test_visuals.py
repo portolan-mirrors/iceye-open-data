@@ -61,6 +61,38 @@ check(set(cfg.VISUAL_DB) == set(cfg.COLLECTIONS), "every collection has a dB ran
 check(set(cfg.OVERVIEW_M) == set(cfg.COLLECTIONS), "every collection has an overview pixel")
 check(set(cfg.CONTACT_SHEETS) <= set(cfg.COLLECTIONS), "contact sheets name collections")
 
+# The reuse rule, shared by tools/visuals.py and tools/build.py.
+import build  # noqa: E402
+
+key = "spot/ICEYE_X_GRD.tif"
+row = {"key": key, "etag": "e1", "version": cfg.visual_version(cid), "collection": cid,
+       "id": "S1", "size": 1234, "sha256": "ab" * 32, "gsd": 1.5, "width": 2048,
+       "height": 1500, "db_lo": -12.0, "db_hi": 2.5, "stretch": "collection"}
+scene = {"key": key, "etag": "e1", "collection": cid}
+check(vis.is_current(row, scene), "a matching row is current")
+for field, value in (("key", "other.tif"), ("etag", "e2"), ("version", "old"),
+                     ("collection", "iceye-sar-dwell")):
+    check(not vis.is_current(dict(row, **{field: value}), scene), f"a changed {field} is stale")
+check(not vis.is_current(None, scene), "no row is stale")
+
+href = f"https://ICEYE-BUCKET/{key}"
+build.upstream_key = lambda h: key if h == href else None
+item = {"id": "S1", "assets": {"grd-cog": {"href": href}}}
+listing = {key: {"etag": "e1"}}
+asset = build.visual_asset(cid, item, listing, {"S1": row})
+check(asset is not None and asset["href"] == cfg.visual_href("S1")
+      and asset["file:size"] == 1234 and asset["file:checksum"] == "1220" + "ab" * 32
+      and asset["proj:shape"] == [1500, 2048] and asset["roles"] == ["visual"],
+      f"the asset from a current row: {asset}")
+check("collection's fixed range, -12 to 2.5 dB" in asset["description"], "collection stretch")
+scene_row = dict(row, stretch="scene", db_lo=3.0, db_hi=20.0)
+check("own p2 to p98 (3 to 20 dB)" in build.visual_asset(cid, item, listing, {"S1": scene_row})
+      ["description"], "scene stretch")
+check(build.visual_asset(cid, item, {key: {"etag": "e2"}}, {"S1": row}) is None,
+      "a replaced GRD drops the visual")
+check(build.visual_asset("iceye-sar-dwell", item, listing, {"S1": row}) is None,
+      "another collection's row is not attached")
+
 if errors:
     print("FAIL")
     for e in errors:

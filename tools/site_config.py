@@ -209,7 +209,7 @@ VISUAL_DB = {
 VISUAL_MAX_CLIPPED = 0.25
 # The rendering method. Change it when tools/visuals.py draws differently,
 # so every scene is drawn again.
-VISUAL_METHOD = "grd-beta0-db-tps-average-v1"
+VISUAL_METHOD = "grd-beta0-db-tps-average-v2"
 PROJ_EXT = "https://stac-extensions.github.io/projection/v2.0.0/schema.json"
 
 
@@ -221,6 +221,15 @@ def visual_version(cid: str) -> str:
     lo, hi = VISUAL_DB[cid]
     return hashlib.sha256(json.dumps(
         [VISUAL_METHOD, lo, hi, VISUAL_MAX_CLIPPED, VISUAL_MAX_SIDE]).encode()).hexdigest()[:16]
+
+
+def visual_row_current(row: dict | None, cid: str, key: str | None, etag: str | None) -> bool:
+    """Whether a row of sources/visuals.parquet is the visual of this GRD
+    (key and ETag) under the collection's current settings. tools/visuals.py
+    re-renders a scene when it is not; tools/build.py attaches the visual
+    only when it is. One rule for both, so they cannot drift apart."""
+    return bool(row) and key is not None and row["key"] == key and row["etag"] == etag \
+        and row["collection"] == cid and row["version"] == visual_version(cid)
 
 
 def visual_href(iid: str) -> str:

@@ -164,8 +164,7 @@ def visual_asset(cid: str, item: dict, listing: dict[str, dict],
         return None
     key = upstream_key(grd["href"])
     obj = listing.get(key or "")
-    if obj is None or row["key"] != key or row["etag"] != obj["etag"] \
-            or row["version"] != cfg.visual_version(cid) or row["collection"] != cid:
+    if obj is None or not cfg.visual_row_current(row, cid, key, obj["etag"]):
         return None
     if row["stretch"] == "scene":
         how = (f"this scene's own p2 to p98 ({row['db_lo']:g} to {row['db_hi']:g} dB), "
@@ -623,6 +622,18 @@ def item_assets(items: list[dict]) -> dict:
                         prev["title"] = prev["title"].replace(", COG", "").replace(", GeoTIFF", "")
                 if prev is not None:
                     prev["roles"] = [r for r in prev.get("roles", []) if r in t.get("roles", [])]
+    if any("visual" in it["assets"] for it in items):
+        # The one asset a browser can draw. Each item's own description
+        # names that scene's dB range; the template says what is common.
+        out["visual"] = {
+            "title": "Map image (beta0 dB, Web Mercator)",
+            "description": (
+                "Derived by this mirror from the GRD, for display, not for measurement: "
+                "calibrated beta0 in dB, warped through the GRD's ground control points "
+                "to Web Mercator, stretched to 8-bit grey with transparency in the fourth "
+                f"band, at most {cfg.VISUAL_MAX_SIDE:,} pixels a side. The item's own "
+                "description gives the scene's dB range."),
+            "type": cfg.COG_TYPE, "roles": ["visual"]}
     return dict(sorted(out.items()))
 
 

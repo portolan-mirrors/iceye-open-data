@@ -56,8 +56,13 @@ jobs:
       # checksum table, so a product ICEYE added since the last sync has no
       # checksum yet. Only such assets are excused; sync.yml, which
       # publishes, never sets it.
+      # ALLOW_STALE_VISUALS: likewise the published visuals table, so a
+      # change to the visual settings (rendered and published by hand after
+      # it merges) leaves scenes without a visual and collections without an
+      # overview here. sync.yml never sets it.
       - name: Catalog gates
         env:
           CI_LIGHT: "1"
           ALLOW_UNHASHED: "1"
+          ALLOW_STALE_VISUALS: "1"
         run: python3 tests/run_all.py

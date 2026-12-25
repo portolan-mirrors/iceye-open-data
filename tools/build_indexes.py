@@ -169,7 +169,7 @@ def overview_title(pixel_m: int) -> str:
     """The overview asset's title. tools/overviews.py compares a published
     overview's title with it, so a mosaic drawn by an earlier method is not
     reused."""
-    return f"Overview mosaic of the scenes, beta0 dB ({pixel_m} m)"
+    return f"Overview mosaic of the scenes, beta0 dB ({pixel_m} m, {cfg.OVERVIEW_METHOD})"
 
 
 def add_footprints_asset(coll: dict) -> None:
@@ -196,7 +196,18 @@ def add_footprints_asset(coll: dict) -> None:
     }
 
 
-def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
+def stretch_note(items: list[tuple[Path, dict]]) -> str:
+    """How the scenes in the mosaic were stretched, counted from the items."""
+    own = sum(1 for _, it in items
+              if "own p2 to p98" in it["assets"].get("visual", {}).get("description", ""))
+    if not own:
+        return "stretched over the collection's fixed range, so scenes meet without a brightness step"
+    return (f"stretched over the collection's fixed range, except {own} whose own 2nd to 98th "
+            "percentile was used (more than a quarter of their pixels fall outside it), "
+            "which can differ in brightness from their neighbours")
+
+
+def add_overview(cdir: Path, coll: dict, digest: str, note: str) -> bool:
     """Copy the overview COG in when it was built from these items."""
     cid = coll["id"]
     tif, meta = OVERVIEWS / f"{cid}.tif", OVERVIEWS / f"{cid}.json"
@@ -215,8 +226,7 @@ def add_overview(cdir: Path, coll: dict, digest: str) -> bool:
         "title": overview_title(info["pixel_m"]),
         "description": (
             f"The {info['scenes']} scenes' visuals (calibrated beta0 in dB, "
-            "stretched over the collection's fixed range, so scenes meet "
-            f"without a brightness step) averaged to {info['pixel_m']} m Web "
+            f"{note}) averaged to {info['pixel_m']} m Web "
             "Mercator pixels and mosaicked, newest on top, as 8-bit RGBA: "
             "the grey value in the red, green and blue bands, transparency "
             "in the fourth. A sparse COG over the scenes' whole extent. Each "
@@ -261,7 +271,7 @@ def main() -> int:
         describe_table(coll, write_items_parquet(cdir, items))
         write_footprints(cdir, items)
         add_footprints_asset(coll)
-        add_overview(cdir, coll, changes[cid]["overview_digest"])
+        add_overview(cdir, coll, changes[cid]["overview_digest"], stretch_note(items))
         stamp_assets(cdir, coll)
         path.write_text(json.dumps(coll, indent=2, ensure_ascii=False) + "\n")
         print(f"{cid}: {len(items)} items")

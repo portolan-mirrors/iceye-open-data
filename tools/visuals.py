@@ -51,6 +51,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -97,6 +99,15 @@ def pixel_size(bbox: list[float], max_side: int) -> float:
     """The Web Mercator pixel, in metres, that fits the bbox in max_side."""
     w, h = mercator_extent(bbox)
     return max(w, h) / max_side
+
+
+def warped_side(vrt: Path) -> float:
+    """The longer side, in Web Mercator metres, of a lon/lat raster."""
+    import rasterio
+    from rasterio.warp import transform_bounds
+    with rasterio.open(vrt) as src:
+        x0, y0, x1, y1 = transform_bounds(src.crs, "EPSG:3857", *src.bounds, densify_pts=21)
+    return max(x1 - x0, y1 - y0)
 
 
 def pick_level(spacing_m: float, factors: list[int], ground_m: float) -> int:
@@ -189,6 +200,10 @@ def render(grd_url: str, bbox: list[float], db_range: tuple[float, float],
         run(["gdalwarp", "-q", "-overwrite", "-tps", "-t_srs", "EPSG:4326",
              "-srcnodata", "nan", "-dstnodata", "nan", "-of", "VRT",
              str(radar), str(t / "geo.vrt")])
+        # The warped GCPs can reach past the item's bbox: size the pixel on
+        # the warped extent too, so neither side exceeds max_side.
+        pixel_m = max(pixel_m, warped_side(t / "geo.vrt") / max_side * 1.0001)
+        ground_m = pixel_m * math.cos(math.radians(lat))
         run(["gdalwarp", "-q", "-overwrite", "-t_srs", "EPSG:3857",
              "-tr", repr(pixel_m), repr(pixel_m), "-r", "average",
              "-srcnodata", "nan", "-dstnodata", "nan", "-wo", "INIT_DEST=NO_DATA",
@@ -220,6 +235,8 @@ def render(grd_url: str, bbox: list[float], db_range: tuple[float, float],
              str(t / "rgba.tif"), str(tmp_out)])
         os.replace(tmp_out, out)
         h, w = grey.shape
+        if max(h, w) > max_side:
+            raise RuntimeError(f"{grd_url}: rendered {w} x {h}, above {max_side} a side")
     return {"pixel_m": pixel_m, "gsd": round(ground_m, 2), "width": w, "height": h,
             "db_lo": float(db_range[0]), "db_hi": float(db_range[1]), "stretch": stretch}
 
@@ -274,9 +291,7 @@ def write_table(rows: list[dict], path: Path | None = None) -> None:
 
 
 def is_current(row: dict | None, scene: dict) -> bool:
-    return bool(row) and row["key"] == scene["key"] and row["etag"] == scene["etag"] \
-        and row["version"] == cfg.visual_version(scene["collection"]) \
-        and row["collection"] == scene["collection"]
+    return cfg.visual_row_current(row, scene["collection"], scene["key"], scene["etag"])
 
 
 def measure(cid: str, n: int) -> None:
@@ -302,6 +317,28 @@ def measure(cid: str, n: int) -> None:
     print(cid, "all", " ".join(f"{v:.1f}" for v in np.percentile(np.concatenate(allv), [2, 50, 98])))
 
 
+def image_present(row: dict) -> bool:
+    """Whether a table row's image is on this machine or published, with the
+    recorded size (a HEAD request; the bytes are not re-read)."""
+    local = VISUALS / f"{row['id']}.tif"
+    if local.exists():
+        return local.stat().st_size == row["size"]
+    req = urllib.request.Request(cfg.visual_href(row["id"]), method="HEAD")
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return int(r.headers.get("Content-Length", -1)) == row["size"]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return False
+            if attempt == 2:
+                raise
+        except urllib.error.URLError:
+            if attempt == 2:
+                raise
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workers", type=int, default=16)
@@ -321,6 +358,17 @@ def main() -> int:
     all_scenes = scenes()
     old = read_table()
     keep = {s["id"]: old[s["id"]] for s in all_scenes if is_current(old.get(s["id"]), s)}
+    # A current row is reused only when its image exists: here, or published
+    # at the recorded size. A publish that wrote the table but lost an image
+    # would otherwise leave a dead `visual` href for good.
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        present = dict(zip(keep, pool.map(lambda r: image_present(r), keep.values())))
+    lost = [i for i, ok in present.items() if not ok]
+    for i in lost:
+        del keep[i]
+    if lost:
+        print(f"{len(lost)} rendered scenes have no image here or published; rendering again",
+              flush=True)
     todo = [s for s in all_scenes if s["id"] not in keep
             and (not args.only or s["id"] in args.only)]
     print(f"{len(all_scenes)} scenes with a GRD; {len(keep)} rendered before; "

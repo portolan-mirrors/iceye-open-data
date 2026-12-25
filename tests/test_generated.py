@@ -10,7 +10,8 @@
   never sets it.
 - No catalog or collection lists 20 or more items or collections directly
   (PORTO-CORE-078): the year and date subcatalogs must keep it that way.
-- Every collection has its item index, an overview COG with the visual and
+- Every scene with a GRD has a `visual` asset, and every collection its item
+  index, an overview COG with the visual and
   overview roles and an interval (PORTO-FMT-067, PORTO-FMT-072), a
   thumbnail, and styles with exactly one default.
 - Every `match` label in a style is a value the collection's items have,
@@ -110,9 +111,20 @@ def check_collection(cdir: Path, items: list[dict]) -> list[str]:
     cid = coll["id"]
     errors = []
     assets = coll["assets"]
+    # ALLOW_STALE_VISUALS=1 (ci.yml only): a pull request that changes the
+    # visual settings builds against the published visuals table, whose rows
+    # are then out of date, so its scenes have no `visual` and the collection
+    # no overview until the change is rendered and published by hand. Only a
+    # collection with such a scene is excused; sync.yml never sets it.
+    allow = os.environ.get("ALLOW_STALE_VISUALS") == "1"
+    unvisual = [it["id"] for it in items
+                if "grd-cog" in it["assets"] and "visual" not in it["assets"]]
     for key in ("items", "overview", "thumbnail"):
-        if key not in assets:
+        if key not in assets and not (key == "overview" and allow and unvisual):
             errors.append(f"{cid}: no `{key}` asset")
+    if unvisual and not allow:
+        errors.append(f"{cid}: {len(unvisual)} scenes with a GRD and no visual, "
+                      f"e.g. {unvisual[0]}")
     ov = assets.get("overview", {})
     if ov and not ({"visual", "overview"} <= set(ov.get("roles", []))
                    and ov.get("type") == cfg.COG_TYPE
