@@ -13,7 +13,10 @@ from collections import Counter
 
 import site_config as cfg
 
-PLACEHOLDERS = ("@COLLECTIONS@", "@ITEM_INDEXES@", "@COLUMNS@", "@DANGLING@")
+PLACEHOLDERS = ("@COLLECTIONS@", "@ITEM_INDEXES@", "@COLUMNS@", "@DANGLING@",
+                "@FREQUENCIES@", "@FREQUENCY_CLAIM@", "@SPOTLIGHT@", "@MODE_CLAIM@")
+NUMBER_WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven",
+                "eight", "nine", "ten", "eleven", "twelve"]
 
 
 def plural(n: int, word: str) -> str:
@@ -531,7 +534,7 @@ COLUMN_NOTES = {
     "constellation": "Always `ICEYE`.",
     "sar:instrument_mode": "Generic SAR mode: `spotlight`, `stripmap` or `scan`. The collection names ICEYE's own mode.",
     "sar:frequency_band": "Radar band: `X`.",
-    "sar:center_frequency": "Centre frequency, GHz (9.65, 9.6, 9.8 or 9.495).",
+    "sar:center_frequency": "Centre frequency, GHz.",
     "sar:polarizations": "Polarization list.",
     "sar:observation_direction": "Look direction: `left` or `right`.",
     "sat:orbit_state": "`ascending` or `descending`.",
@@ -549,6 +552,51 @@ COLUMN_NOTES = {
 }
 TOP_COLUMNS = ["type", "stac_version", "stac_extensions", "id", "geometry",
                "bbox", "links", "assets", "collection"]
+
+
+def number_word(n: int) -> str:
+    return NUMBER_WORDS[n] if n < len(NUMBER_WORDS) else str(n)
+
+
+def or_list(values: list[str]) -> str:
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " or " + values[-1]
+
+
+def frequency_facts(built: dict[str, list[dict]]) -> tuple[str, str]:
+    """The scene centre frequencies, as text and as a claim check that fails
+    when the set in the indexes differs from it."""
+    freqs = sorted({it["properties"]["sar:center_frequency"] for its in built.values()
+                    for it in its if "item_type" not in it["properties"]
+                    and it["properties"].get("sar:center_frequency") is not None})
+    shown = [f"{f:g}" for f in freqs]
+    indexes = ",\n  ".join(sql_str(items_url(c)) for c in built)
+    claim = ("<!-- claim check: the scene centre frequencies are exactly these\n"
+             "SELECT f FROM (SELECT list(DISTINCT \"sar:center_frequency\" "
+             "ORDER BY \"sar:center_frequency\") AS f\n"
+             f"  FROM read_parquet([\n  {indexes}\n], union_by_name = true)\n"
+             "  WHERE item_type IS NULL)\n"
+             f"WHERE f <> [{', '.join(shown)}]::DOUBLE[]\n-->")
+    return or_list(shown), claim
+
+
+def mode_facts(built: dict[str, list[dict]]) -> tuple[str, str]:
+    """How many of the imaging-mode collections are spotlight, as text and
+    as a claim check on the mode collections' indexes."""
+    modes = [c for c in built if cfg.COLLECTIONS[c]["group"] == "iceye-sar-by-mode"]
+    spot = [c for c in modes
+            if {it["properties"].get("sar:instrument_mode") for it in built[c]} == {"spotlight"}]
+    text = f"{number_word(len(spot))} of the {number_word(len(modes))} imaging modes here"
+    indexes = ",\n  ".join(sql_str(items_url(c)) for c in modes)
+    claim = ("<!-- claim check: the spotlight count above, over the mode collections\n"
+             "SELECT spot, total, mixed FROM (\n"
+             "  SELECT count(DISTINCT collection) FILTER "
+             "(WHERE \"sar:instrument_mode\" = 'spotlight') AS spot,\n"
+             "         count(DISTINCT collection) AS total,\n"
+             "         count(DISTINCT collection || \"sar:instrument_mode\") "
+             "- count(DISTINCT collection) AS mixed\n"
+             f"  FROM read_parquet([\n  {indexes}\n], union_by_name = true))\n"
+             f"WHERE spot <> {len(spot)} OR total <> {len(modes)} OR mixed <> 0\n-->")
+    return text, claim
 
 
 def skipped_links(dangling: list[str], summaries: list[str]) -> str:
@@ -577,11 +625,16 @@ def fill_root(name: str, text: str, built: dict[str, list[dict]], counts: dict) 
     if bad:
         raise SystemExit(f"build failed: upstream property names are not plain: {bad[:3]!r}")
     dangling = counts.get("dangling item links", [])
+    freq_text, freq_claim = frequency_facts(built)
+    mode_text, mode_claim = mode_facts(built)
+    notes = dict(COLUMN_NOTES, **{"sar:center_frequency": f"Centre frequency, GHz ({freq_text})."})
     values = {
+        "@FREQUENCIES@": freq_text, "@FREQUENCY_CLAIM@": freq_claim,
+        "@SPOTLIGHT@": mode_text, "@MODE_CLAIM@": mode_claim,
         "@COLLECTIONS@": table(["Collection", "Id", "Items", "Acquired (UTC)"], rows),
         "@ITEM_INDEXES@": ",\n  ".join(sql_str(items_url(c)) for c in built),
         "@COLUMNS@": table(["Column", "Meaning"], [
-            [f"`{c}`", COLUMN_NOTES.get(c, "New upstream field, not yet described.")]
+            [f"`{c}`", notes.get(c, "New upstream field, not yet described.")]
             for c in TOP_COLUMNS + [p for p in props if p not in TOP_COLUMNS]]),
         "@DANGLING@": skipped_links(dangling, counts.get("summary files linked as items", [])),
     }

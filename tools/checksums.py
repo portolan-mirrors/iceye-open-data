@@ -25,6 +25,7 @@ import hashlib
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -60,6 +61,17 @@ def listing(s3) -> list[dict]:
     return rows
 
 
+def listed_at(path: Path | None = None) -> str | None:
+    """The `listed_at` of a complete table, or None."""
+    path = path or TABLE
+    if not path.exists():
+        return None
+    import pyarrow.parquet as pq
+    meta = pq.read_schema(path).metadata or {}
+    value = meta.get(b"listed_at")
+    return value.decode() if value else None
+
+
 def read_table(path: Path | None = None) -> dict[str, dict]:
     path = path or TABLE
     if not path.exists():
@@ -68,7 +80,12 @@ def read_table(path: Path | None = None) -> dict[str, dict]:
     return {r["key"]: r for r in pq.read_table(path).to_pylist()}
 
 
-def write_table(rows: list[dict], path: Path | None = None) -> None:
+def write_table(rows: list[dict], path: Path | None = None,
+                listed_at: str | None = None) -> None:
+    """Write the table. `listed_at`, the time of the listing that every row
+    was checked against, goes in the schema metadata only when the run hashed
+    every listed object: then an object missing from the table was added or
+    replaced after that time (tests/test_generated.py relies on this)."""
     path = path or TABLE
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -77,6 +94,8 @@ def write_table(rows: list[dict], path: Path | None = None) -> None:
         "key": [r["key"] for r in rows], "etag": [r["etag"] for r in rows],
         "size": pa.array([r["size"] for r in rows], pa.int64()),
         "sha256": [r["sha256"] for r in rows]})
+    if listed_at:
+        table = table.replace_schema_metadata({"listed_at": listed_at})
     tmp = path.with_suffix(".tmp")
     pq.write_table(table, tmp, compression="zstd")
     tmp.replace(path)
@@ -117,6 +136,7 @@ def main() -> int:
     args = ap.parse_args()
 
     s3 = s3_client()
+    started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     objects = listing(s3)
     old = read_table()
     done, todo = [], []
@@ -134,8 +154,10 @@ def main() -> int:
                  "Is the published checksums.parquet missing? Bootstrap by hand "
                  "(README.md) instead of on a runner.")
     if not todo:
-        if len(old) != len(done):
-            write_table(done)  # objects that left the bucket drop out
+        # Objects that left the bucket drop out. An unchanged table is not
+        # rewritten, so its bytes (and the published copy) stay the same.
+        if len(old) != len(done) or listed_at() is None:
+            write_table(done, listed_at=started)
         return 0
 
     lock = threading.Lock()
@@ -166,7 +188,7 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - reported below
                 state["failed"].append(futures[f]["key"])
                 print(f"  FAILED {futures[f]['key']}: {exc}", flush=True)
-    write_table(done)
+    write_table(done, listed_at=None if state["failed"] else started)
     print(f"hashed {len(todo) - len(state['failed'])} objects in "
           f"{(time.time() - start) / 60:.0f} min", flush=True)
     if state["failed"]:

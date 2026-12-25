@@ -152,12 +152,17 @@ jobs:
           python3 tests/test_queries.py --live
 
   # Git records every state. This job holds the only repository write
-  # token, and no cloud credentials. It runs only when the sync job
-  # succeeded. If it fails after a publish, the bucket is ahead of git:
+  # token, and no cloud credentials. If it fails after a publish, the bucket is ahead of git:
   # README.md says how to recover from the run's sync-state artifact.
   commit:
-    needs: sync
-    if: needs.sync.outputs.state_changed == 'true'
+    needs: [sync, verify]
+    # After a publish, only once the documented queries passed against it.
+    # A run that published nothing (only the listing digest moved) skips
+    # verify and still commits.
+    if: >-
+      always() && needs.sync.result == 'success'
+      && needs.sync.outputs.state_changed == 'true'
+      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

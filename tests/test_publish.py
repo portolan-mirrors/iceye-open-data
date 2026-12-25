@@ -424,7 +424,7 @@ with tempfile.TemporaryDirectory() as tmp:
     pub = base / "build" / "catalog"
     for name in ("catalog.json", "README.md", "c/items.parquet", "c/thumbnail.png",
                  "c/styles/year.json", "c/collection.json", "c/2024/catalog.json",
-                 "c/2024/x/x.json"):
+                 "c/2024/x/x.json", "c/extra.style.json"):
         write(pub / name)
     cfg_path = base / "catalog.publish.yaml"
     cfg_path.write_text("write_prefix: s3://real/prefix\npublic_base: https://x\n"
@@ -447,7 +447,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 except SystemExit:
                     pass
             if not FAIL_DATA:
-                want = [["c/items.parquet", "c/styles/year.json", "c/thumbnail.png"],
+                want = [["c/extra.style.json", "c/items.parquet", "c/styles/year.json",
+                         "c/thumbnail.png"],
                         ["README.md", "c/2024/x/x.json"],
                         ["c/2024/catalog.json"], ["c/collection.json"], ["catalog.json"]]
                 got = calls
@@ -497,6 +498,15 @@ _publish.s3_client(rec, {})
 check(rec.kwargs[0].get("endpoint_url") == "https://data.source.coop",
       "the gateway endpoint reaches the client")
 check("endpoint_url" not in rec.kwargs[1], "no endpoint means the AWS default")
+
+# --- stage classification by the path inside publish_dir ---------------------
+U = _publish.Upload
+doc = U(Path("/home/me/styles/repo/build/catalog/c/collection.json"), "p/c/collection.json", "")
+sty = U(Path("/home/me/repo/build/catalog/c/styles/year.json"), "p/c/styles/year.json", "")
+got = _publish.stages([doc, sty], "p/")
+check(got == [[sty], [doc]], f"a parent directory named styles changes nothing: {got}")
+check(_publish.content_type_for(Path("c/collection.json")) == "application/json",
+      "a relative collection path is JSON")
 
 if errors:
     print("\n".join(f"error  {e}" for e in errors))

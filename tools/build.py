@@ -325,8 +325,6 @@ def describe_asset(cid: str, key: str, asset: dict) -> dict:
         # the check keeps the upstream-original role, which exempts it from
         # the COG rules (PORTO-FMT-045), and says so.
         a["roles"] = ["data"] if a.get("type") == cfg.COG_TYPE else ["data", "source"]
-        if a.get("type") != cfg.COG_TYPE:
-            a["title"] = title.replace(", COG", ", GeoTIFF")
     elif key in cfg.SIDECAR_ASSETS:
         a["title"], a["description"] = cfg.SIDECAR_ASSETS[key]
         if key == "qlk-cog":
@@ -344,6 +342,9 @@ def describe_asset(cid: str, key: str, asset: dict) -> dict:
         a.setdefault("title", key)
         if "data" in a.get("roles", []) and a.get("type") != cfg.COG_TYPE:
             a["roles"] = ["data", "source"]
+    # A title says COG only for a file that passed the check.
+    if a.get("type") == cfg.GEOTIFF_TYPE and a.get("title"):
+        a["title"] = a["title"].replace(", COG", ", GeoTIFF")
     return a
 
 
@@ -354,15 +355,17 @@ KEPT_RELS = ("thumbnail", "derived", "derived_from")
 
 
 def utc(t: str, iid: str) -> str:
-    """An RFC 3339 time in UTC with a Z, so string order is time order and
-    every date the build derives is a UTC date. Times already in Z are kept
-    byte for byte."""
-    if t.endswith("Z"):
-        return t
-    when = datetime.fromisoformat(t)
+    """An RFC 3339 time in UTC, with microseconds and a Z. Upstream mixes 0
+    to 3 fractional digits, and "12:00:00.5Z" sorts before "12:00:00Z" as
+    text; with one fixed form, string order is time order and every date the
+    build derives is a UTC date."""
+    try:
+        when = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        fail(f"{iid}: {t!r} is not an RFC 3339 time")
     if when.tzinfo is None:
         fail(f"{iid}: {t} has no time zone")
-    return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper) -> dict:

@@ -49,6 +49,10 @@ check(b["type"] == cfg.GEOTIFF_TYPE and "source" in b["roles"],
       f"a failed COG keeps the source role: {b}")
 check(st.no_checksum == 1 and st.not_cog == [slc], "the stamper counts what it missed")
 
+q = build.describe_asset("iceye-sar-spot", "qlk-cog", {"href": BASE + "k", "type": cfg.GEOTIFF_TYPE})
+check("COG" not in q["title"] and q["roles"] == ["overview"],
+      f"an unchecked quicklook is titled GeoTIFF and stays an overview: {q}")
+
 missing = st.stamp("X", "qlk-cog", {"href": BASE + "data/none.tif"})
 check("file:size" not in missing and st.missing_objects, "an absent object is reported")
 
@@ -87,10 +91,10 @@ c = st2.stamp("X", "slc-cog", {"href": BASE + slc, "file:checksum": "1220" + "ef
 check("file:checksum" not in c, "an inherited checksum without a matching row is dropped")
 
 # Times become UTC, and an offset that crosses a year lands in the UTC year.
-check(build.utc("2026-01-01T00:30:00+02:00", "X") == "2025-12-31T22:30:00Z",
+check(build.utc("2026-01-01T00:30:00+02:00", "X") == "2025-12-31T22:30:00.000000Z",
       f"offset converted: {build.utc('2026-01-01T00:30:00+02:00', 'X')}")
-check(build.utc("2026-01-01T00:30:00.123Z", "X") == "2026-01-01T00:30:00.123Z",
-      "a Z time is kept byte for byte")
+check(build.utc("2026-01-01T00:30:00.5Z", "X") > build.utc("2026-01-01T00:30:00Z", "X"),
+      "one fixed form: string order is time order")
 item2 = dict(item, properties={"datetime": "2026-01-01T00:30:00+02:00"},
              links=[{"rel": "thumbnail", "href": BASE + "data/x_CSI.png", "type": "image/png"},
                     {"rel": "thumbnail", "href": BASE + "data/x_VID.gif", "type": "image/gif"},
@@ -98,7 +102,7 @@ item2 = dict(item, properties={"datetime": "2026-01-01T00:30:00+02:00"},
                     {"rel": "derived_from", "href": BASE + "stac-items/y.json"}])
 out2 = build.transform_item("iceye-sar-spot", "stac-items/x.json", item2,
                             build.Stamper(listing, sums, cogs))
-check(out2["properties"]["datetime"] == "2025-12-31T22:30:00Z", "item time in UTC")
+check(out2["properties"]["datetime"] == "2025-12-31T22:30:00.000000Z", "item time in UTC")
 kept = [x["href"] for x in out2["links"] if x["rel"] in ("thumbnail", "derived_from")]
 check(BASE + "data/x_CSI.png" in kept and BASE + "data/x_VID.gif" in kept,
       f"preview links kept: {kept}")

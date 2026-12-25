@@ -5,8 +5,9 @@
   (PTL-AST-003). A missing one means tools/checksums.py has not hashed a
   new file yet. With ALLOW_UNHASHED=1 (ci.yml only: a pull request builds
   against today's upstream but the published checksum table) an asset may
-  lack a checksum when its object is new or replaced since that table;
-  the sync, which publishes, never sets it.
+  lack a checksum when its object under data/ was added or replaced after
+  the listing that table was completed from; the sync, which publishes,
+  never sets it.
 - No catalog or collection lists 20 or more items or collections directly
   (PORTO-CORE-078): the year and date subcatalogs must keep it that way.
 - Every collection has its item index, an overview COG with the visual and
@@ -58,15 +59,23 @@ def walk(path: Path, errors: list[str], items: list[dict] | None = None) -> list
 
 
 def unhashed_allowed() -> set[str]:
-    """Hrefs whose objects the checksum table does not cover at their
-    listed ETag, when ALLOW_UNHASHED=1; else none."""
+    """Hrefs that may lack a checksum when ALLOW_UNHASHED=1: objects under
+    data/ (the prefix tools/checksums.py hashes) that the published table
+    does not cover at their listed ETag and that were modified after the
+    listing the table was completed from (its `listed_at`). Without a
+    complete table, none."""
     if os.environ.get("ALLOW_UNHASHED") != "1":
         return set()
-    import build
-    sums, _ = build.read_tables()
+    import checksums
+    since = checksums.listed_at(ROOT / "sources" / "checksums.parquet")
+    if since is None:
+        print("note   no complete published checksum table; nothing is excused")
+        return set()
+    sums = checksums.read_table(ROOT / "sources" / "checksums.parquet")
     listing = json.loads((ROOT / "sources" / "listing.json").read_text())
     return {cfg.UPSTREAM_BASE + r["key"] for r in listing
-            if r["key"] not in sums or sums[r["key"]][0] != r["etag"]}
+            if r["key"].startswith("data/") and r["last_modified"] >= since
+            and (r["key"] not in sums or sums[r["key"]]["etag"] != r["etag"])}
 
 
 def check_item_assets(items: list[dict], allowed: set[str]) -> list[str]:

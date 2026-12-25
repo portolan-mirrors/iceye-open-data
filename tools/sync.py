@@ -155,7 +155,9 @@ def prepare(args) -> int:
         print(f"notice: upstream lists a new collection {cid}; it is not "
               "mirrored until a maintainer reviews it")
     # Builds the changed collections' overviews; reuses the published ones.
-    run([py, "tools/overviews.py"])
+    # --publish is the recovery path: rebuild every overview, so a mosaic
+    # from a half-finished publish is never reused.
+    run([py, "tools/overviews.py", *(["--force"] if args.publish else [])])
     run([py, "tools/build_indexes.py"])
     REPORT.write_text(json.dumps(report, indent=2) + "\n")
     output(notices=",".join(notices))

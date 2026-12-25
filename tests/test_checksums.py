@@ -96,6 +96,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(set(rows) == {"data/a.tif", "data/b.json"},
           f"markers and STAC skipped, data kept: {sorted(rows)}")
     check(rows["data/a.tif"]["sha256"] == sha(b"aaaa"), "streamed digest")
+    first = ck.listed_at(table)
+    check(first is not None, "a complete run records listed_at")
 
     # Unchanged: nothing is read again.
     fake = FakeS3(dict(objs), {})
@@ -120,11 +122,16 @@ with tempfile.TemporaryDirectory() as tmp:
     objs3["data/e.tif"] = (b"eeee", "e6")
     fake = FakeS3(objs3, {"data/d.tif": 1, "data/e.tif": 99})
     check(run(fake, table) == 1, "a persistent short read fails the run")
+    check(ck.listed_at(table) is None, "an incomplete table records no listed_at")
     rows = ck.read_table(table)
     check(rows.get("data/d.tif", {}).get("sha256") == sha(b"dddd"), "a retried read succeeds")
     check("data/e.tif" not in rows, "a failed object is not recorded")
     fake = FakeS3(objs3, {})
     check(run(fake, table) == 0 and fake.gets == ["data/e.tif"], "the rerun hashes only the failure")
+    check(ck.listed_at(table) is not None, "the completing rerun records listed_at")
+    before = table.read_bytes()
+    run(FakeS3(objs3, {}), table)
+    check(table.read_bytes() == before, "an unchanged table is not rewritten")
 
     # Replaced between the listing and the read: the GET is bound to the
     # listed ETag, so the new bytes are never recorded under the old one.

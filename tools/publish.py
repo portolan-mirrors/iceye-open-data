@@ -187,7 +187,9 @@ def collect_uploads(config: dict[str, str], root: Path = ROOT) -> list[Upload]:
         if not is_publishable(rel):
             continue
         key = f"{prefix}/{rel.as_posix()}" if prefix else rel.as_posix()
-        uploads.append(Upload(path, key, content_type_for(path)))
+        # By the path inside publish_dir, so a checkout under a directory
+        # named styles does not make every JSON a style.
+        uploads.append(Upload(path, key, content_type_for(rel)))
     return uploads
 
 
@@ -411,12 +413,14 @@ def upload_all(session, bucket: str, uploads: list[Upload], config: dict[str, st
 LINKING = ("catalog.json", "collection.json")
 
 
-def stages(uploads: list[Upload]) -> list[list[Upload]]:
+def stages(uploads: list[Upload], prefix: str = "") -> list[list[Upload]]:
     """The upload order: everything that a document points at before the
     document. Style JSON is collection asset data (checksummed), not
     metadata. Collections and catalogs go by depth, deepest first."""
     def is_doc(u: Upload) -> bool:
-        return u.local.suffix in (".json", ".md") and "styles" not in u.local.parts
+        rel = Path(u.key.removeprefix(prefix))
+        is_style = rel.name.endswith(".style.json") or "styles" in rel.parent.parts
+        return rel.suffix in (".json", ".md") and not is_style
 
     data = [u for u in uploads if not is_doc(u)]
     leaves = [u for u in uploads if is_doc(u) and u.local.name not in LINKING]
@@ -496,7 +500,7 @@ def main() -> int:
     # docs, then the collections and catalogs from the deepest up to the
     # root.
     failed = []
-    for n, stage in enumerate(stages(changed)):
+    for n, stage in enumerate(stages(changed, f"{prefix}/" if prefix else "")):
         failed = upload_all(session, bucket, stage, config)
         if failed:
             print(f"{len(failed)} upload(s) failed in stage {n + 1}; the later "
