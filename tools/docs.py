@@ -312,50 +312,26 @@ def collection_agents(cid: str, coll: dict, items: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def bbox_overlap_pairs(items: list[dict]) -> int:
-    """Pairs of scenes with the same orbit and look direction whose bounding
-    boxes overlap: an upper bound on the footprint overlaps."""
-    n = 0
-    for i, a in enumerate(items):
-        pa, ba = a["properties"], a["bbox"]
-        for b in items[i + 1:]:
-            pb, bb = b["properties"], b["bbox"]
-            if (pa.get("sat:orbit_state") == pb.get("sat:orbit_state")
-                    and pa.get("sar:observation_direction") == pb.get("sar:observation_direction")
-                    and ba[0] <= bb[2] and bb[0] <= ba[2]
-                    and ba[1] <= bb[3] and bb[1] <= ba[3]):
-                n += 1
-    return n
-
-
 def overlap_recipe(url: str, items: list[dict]) -> list[str]:
-    """Overlapping scene pairs where the collection has any; otherwise the
-    scenes nearest a point. Either way the block returns rows, which
-    tests/test_queries.py requires."""
-    if bbox_overlap_pairs(items):
-        return [
-            "Pairs of scenes with the same orbit direction and look direction "
-            "whose footprints overlap, the starting point for comparing two "
-            "dates:", "",
-            "```sql", "INSTALL spatial; LOAD spatial;",
-            "SELECT a.id AS earlier, b.id AS later,",
-            "       date_diff('day', a.datetime, b.datetime) AS days_apart",
-            f"FROM read_parquet('{url}') a",
-            f"JOIN read_parquet('{url}') b",
-            "  ON a.datetime < b.datetime",
-            " AND a.\"sat:orbit_state\" = b.\"sat:orbit_state\"",
-            " AND a.\"sar:observation_direction\" = b.\"sar:observation_direction\"",
-            " AND ST_Intersects(a.geometry, b.geometry)",
-            "ORDER BY days_apart LIMIT 10;", "```", ""]
+    """For each scene, the later scenes with the same orbit and look
+    direction whose footprints overlap it. A LEFT JOIN, so the block
+    returns rows (tests/test_queries.py requires that) also in a collection
+    where no two scenes overlap."""
     return [
-        "No two scenes here overlap with the same orbit and look direction. "
-        "The scenes nearest a point (Helsinki here), with the distance in "
-        "degrees:", "",
+        "For each scene, the later scenes with the same orbit direction and "
+        "look direction whose footprints overlap it, the starting point for "
+        "comparing two dates. Scenes with no such partner show 0:", "",
         "```sql", "INSTALL spatial; LOAD spatial;",
-        "SELECT id, datetime,",
-        "       round(ST_Distance(geometry, ST_Point(24.94, 60.17)), 2) AS degrees_away",
-        f"FROM read_parquet('{url}')",
-        "ORDER BY degrees_away LIMIT 5;", "```", ""]
+        "SELECT a.id, a.datetime, count(b.id) AS later_overlaps,",
+        "       min(date_diff('day', a.datetime, b.datetime)) AS days_to_next",
+        f"FROM read_parquet('{url}') a",
+        f"LEFT JOIN read_parquet('{url}') b",
+        "  ON b.datetime > a.datetime",
+        " AND a.\"sat:orbit_state\" = b.\"sat:orbit_state\"",
+        " AND a.\"sar:observation_direction\" = b.\"sar:observation_direction\"",
+        " AND ST_Intersects(a.geometry, b.geometry)",
+        "GROUP BY a.id, a.datetime",
+        "ORDER BY later_overlaps DESC, a.datetime LIMIT 10;", "```", ""]
 
 
 def stack_agents(cid: str, items: list[dict]) -> list[str]:
@@ -555,7 +531,7 @@ COLUMN_NOTES = {
     "constellation": "Always `ICEYE`.",
     "sar:instrument_mode": "Generic SAR mode: `spotlight`, `stripmap` or `scan`. The collection names ICEYE's own mode.",
     "sar:frequency_band": "Radar band: `X`.",
-    "sar:center_frequency": "Centre frequency, GHz (9.65).",
+    "sar:center_frequency": "Centre frequency, GHz (9.65, 9.6, 9.8 or 9.495).",
     "sar:polarizations": "Polarization list.",
     "sar:observation_direction": "Look direction: `left` or `right`.",
     "sat:orbit_state": "`ascending` or `descending`.",
@@ -573,6 +549,20 @@ COLUMN_NOTES = {
 }
 TOP_COLUMNS = ["type", "stac_version", "stac_extensions", "id", "geometry",
                "bbox", "links", "assets", "collection"]
+
+
+def skipped_links(dangling: list[str], summaries: list[str]) -> str:
+    """The upstream item links the build skipped, for the root README. The
+    keys passed tools/build.py's SAFE_KEY check, so a backtick span holds
+    them."""
+    parts = []
+    if summaries:
+        parts.append("a footprint summary file linked as an item ("
+                     + "; ".join(f"`{d}`" for d in summaries) + ")")
+    if dangling:
+        parts.append("links to keys the bucket lacks ("
+                     + "; ".join(f"`{d}`" for d in dangling) + ")")
+    return " and ".join(parts) if parts else "none"
 
 
 def fill_root(name: str, text: str, built: dict[str, list[dict]], counts: dict) -> str:
@@ -593,8 +583,7 @@ def fill_root(name: str, text: str, built: dict[str, list[dict]], counts: dict) 
         "@COLUMNS@": table(["Column", "Meaning"], [
             [f"`{c}`", COLUMN_NOTES.get(c, "New upstream field, not yet described.")]
             for c in TOP_COLUMNS + [p for p in props if p not in TOP_COLUMNS]]),
-        "@DANGLING@": ("none" if not dangling else
-                       "; ".join(f"`{d}`" for d in dangling)),
+        "@DANGLING@": skipped_links(dangling, counts.get("summary files linked as items", [])),
     }
     for key, value in values.items():
         text = text.replace(key, value)

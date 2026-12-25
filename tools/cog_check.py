@@ -7,7 +7,7 @@
 ICEYE calls every product a Cloud-Optimized GeoTIFF. tools/build.py gives a
 GeoTIFF asset the COG media type only when this table says rio-cogeo's
 validator passed it, and the GeoTIFF media type otherwise. The table has one
-row per .tif object under data/: key, ETag, whether it is a valid COG, and
+row per GeoTIFF (.tif or .tiff) under data/: key, ETag, whether it is a valid COG, and
 the validator's first error. A row is reused while the key and ETag match
 sources/listing.json (tools/fetch_upstream.py), so a sync checks only new
 and replaced files. The validator reads the TIFF header with HTTP range
@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -58,13 +59,30 @@ class Unreadable(Exception):
     """The file could not be read. Not a verdict: it is checked again."""
 
 
-def validate(key: str) -> tuple[bool, str | None]:
+def head_etag(key: str) -> str:
+    """The object's current ETag, from an anonymous HEAD request."""
+    req = urllib.request.Request(cfg.UPSTREAM_BASE + key, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.headers.get("ETag", "").strip('"')
+    except OSError as exc:
+        raise Unreadable(f"{key}: HEAD failed: {exc}") from exc
+
+
+def validate(key: str, etag: str, head=head_etag) -> tuple[bool, str | None]:
+    """Validate the object, and only the version with the listed ETag: the
+    ETag is checked before and after the read, so a file replaced meanwhile
+    is reported unreadable and checked again on the next run."""
     from rio_cogeo.cogeo import cog_validate
     url = cfg.UPSTREAM_BASE + key
+    if head(key) != etag:
+        raise Unreadable(f"{key}: changed since the listing")
     try:
         ok, errors, _warnings = cog_validate(url, quiet=True)
     except Exception as exc:  # noqa: BLE001 - re-raised as not checked
         raise Unreadable(f"{key}: {exc}") from exc
+    if head(key) != etag:
+        raise Unreadable(f"{key}: replaced during the check")
     return bool(ok), (errors[0][:500] if errors else None)
 
 
@@ -83,7 +101,7 @@ def main() -> int:
                 "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         os.environ.pop(var, None)
     tifs = [r for r in json.loads(LISTING.read_text())
-            if r["key"].startswith("data/") and r["key"].lower().endswith(".tif")]
+            if r["key"].startswith("data/") and cfg.is_geotiff(r["key"])]
     old = read_table()
     done = [old[r["key"]] for r in tifs
             if r["key"] in old and old[r["key"]]["etag"] == r["etag"]]
@@ -96,7 +114,7 @@ def main() -> int:
 
     def work(r: dict) -> dict | None:
         try:
-            ok, err = validate(r["key"])
+            ok, err = validate(r["key"], r["etag"])
         except Unreadable as exc:
             failed.append(str(exc)[:300])
             return None

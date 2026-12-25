@@ -415,14 +415,16 @@ real_upload_all = _publish.upload_all
 
 
 def fake_upload_all(session, bucket, uploads, config=None):
-    calls.append([u.local.suffix for u in uploads])
-    return ["boom"] if any(u.local.suffix == ".parquet" for u in uploads) and FAIL_DATA else []
+    calls.append(sorted(u.key.removeprefix("prefix/") for u in uploads))
+    return ["boom"] if any(u.local.parent.name == "styles" for u in uploads) and FAIL_DATA else []
 
 
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     pub = base / "build" / "catalog"
-    for name in ("catalog.json", "README.md", "c/items.parquet", "c/thumbnail.png"):
+    for name in ("catalog.json", "README.md", "c/items.parquet", "c/thumbnail.png",
+                 "c/styles/year.json", "c/collection.json", "c/2024/catalog.json",
+                 "c/2024/x/x.json"):
         write(pub / name)
     cfg_path = base / "catalog.publish.yaml"
     cfg_path.write_text("write_prefix: s3://real/prefix\npublic_base: https://x\n"
@@ -445,13 +447,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 except SystemExit:
                     pass
             if not FAIL_DATA:
-                check(len(calls) == 2, f"two upload passes, got {calls}")
-                check(calls and sorted(calls[0]) == [".parquet", ".png"],
-                      f"data uploads first, got {calls[:1]}")
-                check(len(calls) > 1 and sorted(calls[1]) == [".json", ".md"],
-                      f"metadata uploads last, got {calls[1:]}")
+                want = [["c/items.parquet", "c/styles/year.json", "c/thumbnail.png"],
+                        ["README.md", "c/2024/x/x.json"],
+                        ["c/2024/catalog.json"], ["c/collection.json"], ["catalog.json"]]
+                got = calls
+                check(got == want, f"data and styles, then items and docs, then "
+                      f"catalogs deepest first; got {got}")
             else:
-                check(len(calls) == 1, "failed data stops the metadata upload")
+                check(len(calls) == 1, "a failed style upload stops the metadata upload")
     finally:
         sys.argv = argv
         _publish.collect_uploads, _publish.load_config = real_collect, real_load

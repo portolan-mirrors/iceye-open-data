@@ -4,6 +4,7 @@
     python3 tools/sync.py probe              # did the bucket change? (cheap)
     python3 tools/sync.py prepare            # rebuild; write the new state
     python3 tools/sync.py prepare --dry-run  # rebuild and say what changed
+    python3 tools/sync.py prepare --publish  # rebuild and republish regardless
 
 **probe** lists the whole bucket (about 11,400 objects, 12 anonymous LIST
 requests) and hashes every key, ETag, size and LastModified. It compares
@@ -164,6 +165,9 @@ def prepare(args) -> int:
     state = load_state()
     tables = {p.name: file_digest(p) for p in TABLES}
     publish, state_changed = apply_changes(state, changes, digest, tables)
+    # --publish: republish even when nothing changed, to finish a publish
+    # that failed part-way. tools/publish.py uploads only differing bytes.
+    publish = publish or args.publish
     write_state(state)
     output(changed=str(publish).lower(), state_changed=str(state_changed).lower())
     return 0
@@ -178,6 +182,8 @@ def main() -> int:
     p = sub.add_parser("prepare", help="rebuild and write the new state")
     p.add_argument("--dry-run", action="store_true",
                    help="rebuild and report the changed collections only")
+    p.add_argument("--publish", action="store_true",
+                   help="report changed=true, so the workflow republishes")
     p.set_defaults(func=prepare)
     args = ap.parse_args()
     return args.func(args)

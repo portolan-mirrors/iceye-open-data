@@ -3,7 +3,10 @@
 
 - Every asset of every item carries file:size and a sha2-256 file:checksum
   (PTL-AST-003). A missing one means tools/checksums.py has not hashed a
-  new file yet.
+  new file yet. With ALLOW_UNHASHED=1 (ci.yml only: a pull request builds
+  against today's upstream but the published checksum table) an asset may
+  lack a checksum when its object is new or replaced since that table;
+  the sync, which publishes, never sets it.
 - No catalog or collection lists 20 or more items or collections directly
   (PORTO-CORE-078): the year and date subcatalogs must keep it that way.
 - Every collection has its item index, an overview COG with the visual and
@@ -18,6 +21,7 @@ Run after tools/build.py, tools/overviews.py and tools/build_indexes.py:
     python3 tests/test_generated.py
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -53,16 +57,35 @@ def walk(path: Path, errors: list[str], items: list[dict] | None = None) -> list
     return items
 
 
-def check_item_assets(items: list[dict]) -> list[str]:
+def unhashed_allowed() -> set[str]:
+    """Hrefs whose objects the checksum table does not cover at their
+    listed ETag, when ALLOW_UNHASHED=1; else none."""
+    if os.environ.get("ALLOW_UNHASHED") != "1":
+        return set()
+    import build
+    sums, _ = build.read_tables()
+    listing = json.loads((ROOT / "sources" / "listing.json").read_text())
+    return {cfg.UPSTREAM_BASE + r["key"] for r in listing
+            if r["key"] not in sums or sums[r["key"]][0] != r["etag"]}
+
+
+def check_item_assets(items: list[dict], allowed: set[str]) -> list[str]:
     bad = []
+    excused = 0
     for it in items:
         for key, a in it["assets"].items():
             if not isinstance(a.get("file:size"), int) or a["file:size"] <= 0:
                 bad.append(f"{it['id']} {key}: no file:size")
             if not SHA256.fullmatch(str(a.get("file:checksum", ""))):
-                bad.append(f"{it['id']} {key}: no sha2-256 file:checksum")
+                if a["href"] in allowed:
+                    excused += 1
+                else:
+                    bad.append(f"{it['id']} {key}: no sha2-256 file:checksum")
             if not a.get("description") or not a.get("title"):
                 bad.append(f"{it['id']} {key}: no title or description")
+    if excused:
+        print(f"note   {excused} assets new since the published checksum table "
+              "have no checksum yet (ALLOW_UNHASHED=1); the sync hashes them")
     return bad
 
 
@@ -117,7 +140,7 @@ def main() -> int:
         return 1
     errors: list[str] = []
     all_items = walk(root, errors)
-    errors += check_item_assets(all_items)
+    errors += check_item_assets(all_items, unhashed_allowed())
     newest = []
     for cid in cfg.COLLECTIONS:
         cdir = CAT / cfg.collection_path(cid)

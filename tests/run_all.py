@@ -16,6 +16,7 @@ TESTS = [
     "test_build.py",
     "test_sync.py",
     "test_checksums.py",
+    "test_cog_check.py",
     "test_thumb_frame.py",
     "test_query_fences.py",
     "test_publish.py",

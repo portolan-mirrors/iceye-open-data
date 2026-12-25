@@ -144,11 +144,30 @@ finds none: warp first.
 
 - `sar:center_frequency` is in GHz in the items (9.65, 9.6, 9.8 or 9.495)
   and in Hz in ICEYE's product metadata JSON (9600000000 for 9.6).
+
+<!-- claim check: the centre frequencies listed above
+SELECT DISTINCT "sar:center_frequency" FROM read_parquet([
+  @ITEM_INDEXES@
+], union_by_name = true)
+WHERE item_type IS NULL AND "sar:center_frequency" NOT IN (9.65, 9.6, 9.8, 9.495)
+-->
+
 - `created` is the processing time, often years after `datetime`. Filter
   acquisitions on `datetime`.
 - `sar:instrument_mode` is the generic STAC value (`spotlight`, `stripmap`,
-  `scan`): nine of ICEYE's modes are `spotlight`. The collection id names the
+  `scan`): seven of ICEYE's ten modes are `spotlight`. The collection id names the
   ICEYE mode. Do not group by `sar:instrument_mode` to get modes.
+
+<!-- claim check: seven mode collections are spotlight, and every collection has one instrument mode
+SELECT count(DISTINCT collection) FILTER (WHERE "sar:instrument_mode" = 'spotlight') AS spot,
+       count(DISTINCT collection || "sar:instrument_mode") - count(DISTINCT collection) AS mixed
+FROM read_parquet([
+  @ITEM_INDEXES@
+], union_by_name = true)
+WHERE item_type IS NULL
+HAVING spot <> 7 OR mixed <> 0
+-->
+
 - Pair items (Tenerife stack) have a null `datetime`. Use
   `coalesce(datetime, start_datetime)` when a query spans collections, and
   read dates in UTC: `datetime` is a `TIMESTAMP WITH TIME ZONE`, and

@@ -153,7 +153,8 @@ def fetch_published(cid: str, digest: str) -> bool:
     try:
         with urllib.request.urlopen(f"{base}/collection.json", timeout=60) as r:
             asset = json.loads(r.read())["assets"].get("overview")
-        if asset is None:
+        # Built at another pixel size: tools/site_config.py changed it.
+        if asset is None or asset.get("gsd") != cfg.OVERVIEW_M[cid]:
             return False
         with urllib.request.urlopen(f"{base}/overview.tif", timeout=300) as r:
             data = r.read()

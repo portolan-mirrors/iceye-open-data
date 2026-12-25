@@ -63,7 +63,7 @@ hashes the new files and republishes what changed. Each collection's
   mirrored: the mode and stack collections hold each item once.
 - ICEYE's collections give a whole-world extent starting 2020-01-01. This
   mirror computes each extent from its items.
-- Upstream links that name no file are not mirrored: @DANGLING@.
+- Upstream item links that are not items are not mirrored: @DANGLING@.
 - Items declare SAR extension v1.3.0, which lets each product asset carry
   its own `sar:product_type`, and the file extension, for the sizes and
   sha256 checksums this mirror computed. The `sar.iceye.com` product-spec

@@ -52,7 +52,12 @@ jobs:
       # CI_LIGHT exempts asset hrefs with a data suffix from the link check.
       # The checkout holds the metadata and not the bytes. Structural links
       # and every non-data asset still resolve. Leave it unset locally.
+      # ALLOW_UNHASHED: the build reads today's upstream but the published
+      # checksum table, so a product ICEYE added since the last sync has no
+      # checksum yet. Only such assets are excused; sync.yml, which
+      # publishes, never sets it.
       - name: Catalog gates
         env:
           CI_LIGHT: "1"
+          ALLOW_UNHASHED: "1"
         run: python3 tests/run_all.py

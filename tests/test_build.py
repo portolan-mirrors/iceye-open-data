@@ -81,6 +81,30 @@ check(out["assets"]["grd-cog"].get("bands") == [{"data_type": "uint16",
                                                  "raster:bits_per_sample": 16}],
       f"the GRD asset gets v2 bands: {out['assets']['grd-cog'].get('bands')}")
 
+# An upstream checksum is never trusted: only the mirror's table counts.
+st2 = build.Stamper(listing, sums, cogs)
+c = st2.stamp("X", "slc-cog", {"href": BASE + slc, "file:checksum": "1220" + "ef" * 32})
+check("file:checksum" not in c, "an inherited checksum without a matching row is dropped")
+
+# Times become UTC, and an offset that crosses a year lands in the UTC year.
+check(build.utc("2026-01-01T00:30:00+02:00", "X") == "2025-12-31T22:30:00Z",
+      f"offset converted: {build.utc('2026-01-01T00:30:00+02:00', 'X')}")
+check(build.utc("2026-01-01T00:30:00.123Z", "X") == "2026-01-01T00:30:00.123Z",
+      "a Z time is kept byte for byte")
+item2 = dict(item, properties={"datetime": "2026-01-01T00:30:00+02:00"},
+             links=[{"rel": "thumbnail", "href": BASE + "data/x_CSI.png", "type": "image/png"},
+                    {"rel": "thumbnail", "href": BASE + "data/x_VID.gif", "type": "image/gif"},
+                    {"rel": "self", "href": BASE + "stac-items/x.json"},
+                    {"rel": "derived_from", "href": BASE + "stac-items/y.json"}])
+out2 = build.transform_item("iceye-sar-spot", "stac-items/x.json", item2,
+                            build.Stamper(listing, sums, cogs))
+check(out2["properties"]["datetime"] == "2025-12-31T22:30:00Z", "item time in UTC")
+kept = [x["href"] for x in out2["links"] if x["rel"] in ("thumbnail", "derived_from")]
+check(BASE + "data/x_CSI.png" in kept and BASE + "data/x_VID.gif" in kept,
+      f"preview links kept: {kept}")
+check(BASE + "stac-items/y.json" in kept, "a pair's source-scene link is kept")
+check(not any(x["rel"] == "self" for x in out2["links"]), "upstream structural links replaced")
+
 check(build.resolve("collections/iceye-sar.json", "../stac-items/a.json") == "stac-items/a.json",
       "relative links resolve")
 check(build.resolve("a/b.json", BASE + "data/x.tif") == "data/x.tif", "absolute links resolve")

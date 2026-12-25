@@ -169,9 +169,9 @@ OVERVIEW_M = {
 # (PRODUCTS_DOC) and from reading the files (docs/cog-check.md).
 PRODUCT_ASSETS = {
     "grd-cog": ("GRD", "Ground Range Detected (GRD) image, COG",
-                "Amplitude, one band, projected to ground range on the WGS84 "
-                "ellipsoid at the scene-centre height. Georeferenced in "
-                "EPSG:4326 with a rotated geotransform."),
+                "Amplitude, one uint16 band, projected to ground range on the "
+                "WGS84 ellipsoid. Georeferenced by ground control points in "
+                "WGS 84 (no geotransform): warp it onto a map grid first."),
     "slc-cog": ("SLC", "Single Look Complex (SLC) image, COG",
                 "Complex image in the slant plane (acquisition geometry), two "
                 "float32 bands. No map projection: geolocate it with the ground "
@@ -221,6 +221,10 @@ PAIR_ASSETS = {
     "amplitude": "Amplitude image of one source scene, geocoded.",
     "thumbnail": "JPEG preview of the product named in the title.",
 }
+
+
+def is_geotiff(key: str) -> bool:
+    return key.lower().endswith((".tif", ".tiff"))
 
 
 def browser_url(rel_path: str) -> str:

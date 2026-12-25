@@ -42,8 +42,12 @@ an asset that names no object in the bucket listing. It then:
 - adds `file:size` from the bucket listing and a sha2-256 `file:checksum`
   from `checksums.parquet`, and the COG media type only for GeoTIFFs that
   passed `tools/cog_check.py` (`cogs.parquet`);
-- groups each collection's items by year and then UTC date, so no catalog
-  lists 20 or more children directly;
+- converts every item time to UTC, and groups each collection's items by
+  year and then UTC date, so no catalog or collection lists 20 or more
+  items or collections directly (a busy year lists more date catalogs,
+  which PTL-CAT-001 does not count);
+- keeps ICEYE's preview links (CSI PNG, VID GIF) and the links between the
+  Tenerife scenes and their pair products;
 - computes the extents (upstream gives a whole-world placeholder) and
   summaries, and writes every README and AGENTS.md below the root from
   `tools/docs.py`, with the counts computed and a claim check beside each.
@@ -73,7 +77,9 @@ $PY tests/test_queries.py      # every documented query, against the build
 ```
 
 The tools also need GDAL (`gdalwarp`, `gdalbuildvrt`, `gdal_translate`,
-`gdal_edit.py`) and tippecanoe. Anonymous reads of ICEYE's bucket need no
+`gdal_edit.py`) and tippecanoe, and the gates need rashid (in
+`requirements.txt`) and Node with `npm install --global
+stac-node-validator@2.0.0`, as in `ci.yml`. Anonymous reads of ICEYE's bucket need no
 credentials; with `AWS_PROFILE` set globally, run them under
 `env -u AWS_PROFILE`.
 
@@ -141,15 +147,18 @@ at 06:40 UTC, with no person or agent in the loop:
    `arn:aws:iam::939788573396:role/source-coop-portolan-mirrors` through
    GitHub OIDC. It needs no repository secret. `tools/publish.py` uploads
    only the files whose bytes changed, data before metadata.
-5. **Check.** `tests/test_queries.py --live` runs every documented query
-   and claim check against the bucket.
+5. **Check.** A separate job, with no cloud credentials, runs
+   `tests/test_queries.py --live`: every documented query and claim check
+   against the bucket.
 6. **Commit.** A second job, with write access to the repository and no
    cloud credentials, commits `sync/state.json` to `main`.
 
 A failed run opens the issue "Scheduled sync failed", or comments on it. A
 new upstream collection opens "Upstream lists a collection this mirror does
 not carry". Run the workflow by hand with `force` to rebuild without an
-upstream change, or with `dry_run` to see which collections changed.
+upstream change and republish (`tools/sync.py prepare --publish`; only
+differing bytes upload), or with `dry_run` to see which collections
+changed.
 Locally:
 
 ```bash
@@ -171,7 +180,8 @@ Things the sync does not do:
 - A failed run never commits. If it failed after `tools/publish.py` ran,
   the bucket is ahead of git: the run saved the state it published from as
   the `sync-state` artifact. Copy it to `sync/state.json`, commit it, and
-  run the workflow with `force`, which uploads only bytes that differ.
+  run the workflow with `force`, which republishes from a fresh build and
+  uploads only the bytes that differ.
 - The first full hash of the archive is a bootstrap, done by hand in
   us-west-2 and published with the catalog. The `--max-tb 2` guard makes a
   runner that finds no published table fail instead of starting it.

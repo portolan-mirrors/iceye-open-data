@@ -9,9 +9,9 @@ name: Sync
 # listing moved, tools/sync.py prepare fetches the changed STAC, hashes the
 # new files, rebuilds, and finds the collections whose items changed. The
 # job then gates the build, signs in with the org OIDC role, publishes
-# (tools/publish.py uploads only changed bytes, data before metadata) and
-# runs the documented queries against the bucket. A second job commits
-# sync/state.json to main. See README.md, "How this mirror stays current".
+# (tools/publish.py uploads only changed bytes, data before metadata). A
+# job without credentials runs the documented queries against the bucket,
+# and another commits sync/state.json to main. See README.md, "How this mirror stays current".
 
 on:
   schedule:
@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Rebuild even when the upstream listing is unchanged"
+        description: "Rebuild and republish even when nothing changed upstream"
         type: boolean
         default: false
       dry_run:
@@ -90,9 +90,11 @@ jobs:
         if: steps.probe.outputs.due == 'true'
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
         run: |
           args=()
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+          [ "$FORCE" = "true" ] && [ "$DRY_RUN" != "true" ] && args+=(--publish)
           python3 tools/sync.py prepare "${args[@]}"
           cat build/sync-report.json >> "$GITHUB_STEP_SUMMARY"
 
@@ -126,9 +128,28 @@ jobs:
         if: steps.prepare.outputs.changed == 'true'
         run: python3 tools/publish.py --confirm
 
+  # The documented queries run in their own job, with no cloud credentials:
+  # the docs quote upstream text, and a query must never run where it could
+  # use the write role.
+  verify:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
       - name: Run the documented queries against the bucket
-        if: steps.prepare.outputs.changed == 'true'
-        run: python3 tests/test_queries.py --live
+        run: |
+          python -m pip install 'duckdb>=1.1'
+          python3 tests/test_queries.py --live
 
   # Git records every state. This job holds the only repository write
   # token, and no cloud credentials. It runs only when the sync job
@@ -156,6 +177,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          mkdir -p sync
           cp synced/state.json sync/state.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -169,8 +191,8 @@ jobs:
   # A failed run, or an upstream collection this mirror does not carry yet,
   # opens one issue, or comments on the open one.
   report:
-    needs: [sync, commit]
-    if: always() && (needs.sync.result == 'failure' || needs.commit.result == 'failure' || needs.sync.outputs.notices != '')
+    needs: [sync, verify, commit]
+    if: always() && (needs.sync.result == 'failure' || needs.verify.result == 'failure' || needs.commit.result == 'failure' || needs.sync.outputs.notices != '')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -180,7 +202,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NOTICES: ${{ needs.sync.outputs.notices }}
-          FAILED: ${{ needs.sync.result == 'failure' || needs.commit.result == 'failure' }}
+          FAILED: ${{ needs.sync.result == 'failure' || needs.verify.result == 'failure' || needs.commit.result == 'failure' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$FAILED" = "true" ]; then

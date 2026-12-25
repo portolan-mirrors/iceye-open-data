@@ -62,6 +62,9 @@ STATE = ROOT / "sync" / "state.json"
 ALL_VIEW = "collections/iceye-sar.json"
 
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+# Upstream keys that reach the generated docs: no spaces, quotes, backticks,
+# angle brackets or newlines, so they cannot open a code fence or comment.
+SAFE_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,511}")
 
 
 def load(path: Path) -> dict:
@@ -136,6 +139,36 @@ def read_tables() -> tuple[dict, dict]:
     return sums, cogs
 
 
+def item_ids(coll: dict, ckey: str) -> set[str]:
+    """The ids of a collection's fetched items."""
+    out = set()
+    for link in links(coll, "item"):
+        path = SRC / resolve(ckey, link["href"])
+        if path.exists():
+            out.add(load(path).get("id"))
+    return out
+
+
+def missing_item(counts: dict, cid: str, ikey: str) -> None:
+    """Classify an item link with no fetched file. A summary file
+    (stac-items/summary/, which tools/fetch_upstream.py does not fetch)
+    linked as an item is not an item; any other listed key should have been
+    fetched, so the build fails; a key the bucket lacks is dangling."""
+    if not SAFE_KEY.fullmatch(ikey):
+        fail(f"{cid} links an item key with unexpected characters: {ikey!r}")
+    if not _LISTED:
+        _LISTED.update({r["key"]: r for r in json.loads(LISTING.read_text())})
+    if ikey not in _LISTED:
+        counts["dangling item links"].append(f"{cid}: {ikey}")
+    elif ikey.startswith("stac-items/summary/"):
+        counts.setdefault("summary files linked as items", []).append(f"{cid}: {ikey}")
+    else:
+        fail(f"{ikey} is in the bucket but was not fetched; run tools/fetch_upstream.py")
+
+
+_LISTED: dict[str, dict] = {}
+
+
 def read_upstream() -> tuple[dict[str, list[tuple[str, dict]]], dict]:
     """Map each mirrored collection id to its (item key, item) pairs, in
     upstream link order, and return the counts the docs print."""
@@ -143,6 +176,7 @@ def read_upstream() -> tuple[dict[str, list[tuple[str, dict]]], dict]:
     counts: dict = {"dangling item links": []}
     seen_groups = set()
     found: dict[str, str] = {}  # collection id -> its key
+    deferred: set[str] = set()  # item ids of collections not mirrored yet
     for link in links(root, "child"):
         key = resolve("catalog.json", link["href"])
         if key == ALL_VIEW:
@@ -158,7 +192,11 @@ def read_upstream() -> tuple[dict[str, list[tuple[str, dict]]], dict]:
             if cid not in cfg.COLLECTIONS:
                 # A new collection needs a review and a site_config entry
                 # before it is mirrored (automated-catalog-updates skill).
+                # Its items are excused from the all-items check below.
+                if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
+                    fail(f"{ckey}: collection id {cid!r} is not a plain identifier")
                 counts.setdefault("unmirrored collections", []).append(cid)
+                deferred.update(item_ids(coll, ckey))
                 continue
             if cfg.COLLECTIONS[cid]["group"] != doc["id"]:
                 fail(f"{cid} moved from {cfg.COLLECTIONS[cid]['group']} to {doc['id']}")
@@ -179,7 +217,7 @@ def read_upstream() -> tuple[dict[str, list[tuple[str, dict]]], dict]:
             ikey = resolve(ckey, link["href"])
             path = SRC / ikey
             if not path.exists():
-                counts["dangling item links"].append(f"{cid}: {ikey}")
+                missing_item(counts, cid, ikey)
                 continue
             item = load(path)
             iid = item.get("id")
@@ -199,10 +237,10 @@ def read_upstream() -> tuple[dict[str, list[tuple[str, dict]]], dict]:
     for link in links(all_view, "item"):
         ikey = resolve(ALL_VIEW, link["href"])
         if not (SRC / ikey).exists():
-            counts["dangling item links"].append(f"iceye-sar: {ikey}")
+            missing_item(counts, "iceye-sar", ikey)
             continue
         all_ids.add(load(SRC / ikey)["id"])
-    only_all = sorted(all_ids - set(owner))
+    only_all = sorted(all_ids - set(owner) - deferred)
     if only_all:
         fail(f"{len(only_all)} items are only in iceye-sar, e.g. {only_all[0]}")
     counts["items only in a grouping collection"] = len(set(owner) - all_ids)
@@ -247,6 +285,9 @@ class Stamper:
 
     def stamp(self, iid: str, key: str, asset: dict) -> dict:
         a = dict(asset)
+        # Only a digest this mirror computed for the listed bytes counts.
+        a.pop("file:checksum", None)
+        a.pop("file:size", None)
         obj_key = upstream_key(a.get("href", ""))
         if obj_key is None:
             fail(f"{iid}: asset {key} is outside the ICEYE bucket: {a.get('href')}")
@@ -260,7 +301,7 @@ class Stamper:
             a["file:checksum"] = "1220" + sha[2]
         else:
             self.no_checksum += 1
-        if obj_key.lower().endswith((".tif", ".tiff")):
+        if cfg.is_geotiff(obj_key):
             cog = self.cogs.get(obj_key)
             if cog is None or cog[0] != obj["etag"]:
                 self.unchecked_tif += 1
@@ -284,6 +325,8 @@ def describe_asset(cid: str, key: str, asset: dict) -> dict:
         # the check keeps the upstream-original role, which exempts it from
         # the COG rules (PORTO-FMT-045), and says so.
         a["roles"] = ["data"] if a.get("type") == cfg.COG_TYPE else ["data", "source"]
+        if a.get("type") != cfg.COG_TYPE:
+            a["title"] = title.replace(", COG", ", GeoTIFF")
     elif key in cfg.SIDECAR_ASSETS:
         a["title"], a["description"] = cfg.SIDECAR_ASSETS[key]
         if key == "qlk-cog":
@@ -304,8 +347,29 @@ def describe_asset(cid: str, key: str, asset: dict) -> dict:
     return a
 
 
+TIME_FIELDS = ("datetime", "start_datetime", "end_datetime", "created", "updated")
+# Upstream links kept as they are: the CSI and VID previews (rel thumbnail),
+# and the links between the Tenerife scenes and their pair products.
+KEPT_RELS = ("thumbnail", "derived", "derived_from")
+
+
+def utc(t: str, iid: str) -> str:
+    """An RFC 3339 time in UTC with a Z, so string order is time order and
+    every date the build derives is a UTC date. Times already in Z are kept
+    byte for byte."""
+    if t.endswith("Z"):
+        return t
+    when = datetime.fromisoformat(t)
+    if when.tzinfo is None:
+        fail(f"{iid}: {t} has no time zone")
+    return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper) -> dict:
     p = dict(item["properties"])
+    for f in TIME_FIELDS:
+        if isinstance(p.get(f), str):
+            p[f] = utc(p[f], item["id"])
     exts = []
     for e in item.get("stac_extensions", []):
         if e.startswith(cfg.ICEYE_SCHEMA_PREFIX):
@@ -346,6 +410,12 @@ def transform_item(cid: str, ikey: str, item: dict, stamper: Stamper) -> dict:
         {"rel": "license", "href": cfg.LICENSE_URL, "type": "text/html",
          "title": cfg.LICENSE_TITLE},
     ]
+    hrefs = {a["href"] for a in assets.values()} | {x["href"] for x in out_links}
+    for link in item.get("links", []):
+        href = link.get("href", "")
+        if link.get("rel") in KEPT_RELS and "://" in href and href not in hrefs:
+            out_links.append(dict(link))
+            hrefs.add(href)
     return {
         "type": "Feature",
         "stac_version": cfg.STAC_VERSION,
@@ -369,20 +439,22 @@ def items_digest(items: list[dict]) -> str:
     return h.hexdigest()
 
 
-def overview_digest(items: list[dict]) -> str:
-    """sha256 over what tools/overviews.py draws: each scene's id, times and
-    quicklook (href and ETag-derived size). A new checksum or a reworded
+def overview_digest(cid: str, items: list[dict], listing: dict[str, dict]) -> str:
+    """sha256 over what tools/overviews.py draws: the pixel size, and each
+    scene's id, times and quicklook (href, ETag and size). A reworded
     description changes the items but not the overview, so it does not
-    force a rebuild of the mosaic."""
-    h = hashlib.sha256()
+    force a rebuild of the mosaic; a replaced quicklook or a new pixel size
+    does."""
+    h = hashlib.sha256(str(cfg.OVERVIEW_M[cid]).encode())
     for it in sorted(items, key=lambda i: i["id"]):
         q = it["assets"].get("qlk-cog")
         if q is None:
             continue
         p = it["properties"]
+        obj = listing.get(upstream_key(q["href"]) or "", {})
         h.update(json.dumps([it["id"], p.get("datetime"), p.get("start_datetime"),
                              p.get("end_datetime"), q["href"],
-                             q.get("file:size")]).encode())
+                             obj.get("etag"), obj.get("size")]).encode())
     return h.hexdigest()
 
 
@@ -684,7 +756,7 @@ def main() -> int:
         src = source_updated(upstream[cid], listing)
         same = prev.get("items_digest") == digest
         changes[cid] = {"items_digest": digest, "changed": not same,
-                        "overview_digest": overview_digest(items),
+                        "overview_digest": overview_digest(cid, items, listing),
                         "updated": prev["updated"] if same else fetched,
                         "source_updated": src, "items": len(items)}
 

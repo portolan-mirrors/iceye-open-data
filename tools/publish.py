@@ -408,6 +408,26 @@ def upload_all(session, bucket: str, uploads: list[Upload], config: dict[str, st
     return failures
 
 
+LINKING = ("catalog.json", "collection.json")
+
+
+def stages(uploads: list[Upload]) -> list[list[Upload]]:
+    """The upload order: everything that a document points at before the
+    document. Style JSON is collection asset data (checksummed), not
+    metadata. Collections and catalogs go by depth, deepest first."""
+    def is_doc(u: Upload) -> bool:
+        return u.local.suffix in (".json", ".md") and "styles" not in u.local.parts
+
+    data = [u for u in uploads if not is_doc(u)]
+    leaves = [u for u in uploads if is_doc(u) and u.local.name not in LINKING]
+    linking: dict[int, list[Upload]] = {}
+    for u in uploads:
+        if is_doc(u) and u.local.name in LINKING:
+            linking.setdefault(len(u.key.split("/")), []).append(u)
+    out = [data, leaves] + [linking[d] for d in sorted(linking, reverse=True)]
+    return [s for s in out if s]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Sync the published directory to object storage, 1:1.",
@@ -470,17 +490,18 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - stop before any upload
         sys.exit(f"cannot build an AWS session: {exc}")
 
-    # Data and images first, the JSON and Markdown that point at them last,
-    # so a reader never gets metadata whose checksums name bytes not yet
-    # uploaded. Metadata waits until every data upload has succeeded.
-    meta = [u for u in changed if u.local.suffix in (".json", ".md")]
-    data = [u for u in changed if u.local.suffix not in (".json", ".md")]
-    failed = upload_all(session, bucket, data, config)
-    if failed:
-        print(f"{len(failed)} data upload(s) failed; metadata not uploaded",
-              file=sys.stderr)
-    else:
-        failed = upload_all(session, bucket, meta, config)
+    # Upload in stages, each only after the one before it succeeded, so a
+    # reader never gets a document whose links or checksums name bytes not
+    # yet uploaded: the data, images and styles first, then the items and
+    # docs, then the collections and catalogs from the deepest up to the
+    # root.
+    failed = []
+    for n, stage in enumerate(stages(changed)):
+        failed = upload_all(session, bucket, stage, config)
+        if failed:
+            print(f"{len(failed)} upload(s) failed in stage {n + 1}; the later "
+                  "stages were not uploaded", file=sys.stderr)
+            break
     if failed:
         print(f"\n{len(failed)} of {len(changed)} file(s) failed:",
               file=sys.stderr)
