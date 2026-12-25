@@ -256,7 +256,9 @@ def collection_readme(cid: str, coll: dict, items: list[dict]) -> str:
         lim.append(f"{plural(missing_slc, 'scene')} {'has' if missing_slc == 1 else 'have'} "
                    "no SLC, so no phase for interferometry.")
     no_csi = sum(1 for it in sc if "csi-cog" not in it["assets"])
-    if 0 < no_csi < len(sc):
+    if no_csi == len(sc):
+        lim.append("No scene here has the CSI or VID sub-aperture products.")
+    elif no_csi:
         lim.append(f"{plural(no_csi, 'scene')} {'lacks' if no_csi == 1 else 'lack'} the CSI "
                    "and VID sub-aperture products.")
     suffixed = sorted({c for c in (mode_code(it) for it in sc) if re.search(r"\dL$", c)})
@@ -630,7 +632,7 @@ COLUMN_NOTES = {
     "geometry": "Scene footprint, WKB, longitude and latitude.",
     "bbox": "Bounding box of the footprint.",
     "links": "Links, absolute in this index: self, root, parent, collection, upstream item (`derived_from`), license.",
-    "assets": "Struct of assets keyed as in the table above. A key that an item lacks is null.",
+    "assets": "Struct of assets keyed by asset key (`grd-cog`, `slc-cog`, ...; the root agent guide lists them). A key that an item lacks is null.",
     "collection": "The collection id.",
     "datetime": "Scene acquisition time (the middle of the collection), UTC. Null on pair items.",
     "start_datetime": "Start of the acquisition, or of the pair's interval, UTC.",
@@ -739,7 +741,9 @@ def fill_root(name: str, text: str, built: dict[str, list[dict]], counts: dict) 
     dangling = counts.get("dangling item links", [])
     freq_text, freq_claim = frequency_facts(built)
     mode_text, mode_claim = mode_facts(built)
-    notes = dict(COLUMN_NOTES, **{"sar:center_frequency": f"Centre frequency, GHz ({freq_text})."})
+    notes = dict(COLUMN_NOTES, **{
+        "sar:center_frequency": f"Centre frequency, GHz ({freq_text}).",
+        "assets": "Struct of assets keyed as in the table above. A key that an item lacks is null."})
     values = {
         "@FREQUENCIES@": freq_text, "@FREQUENCY_CLAIM@": freq_claim,
         "@SPOTLIGHT@": mode_text, "@MODE_CLAIM@": mode_claim,
