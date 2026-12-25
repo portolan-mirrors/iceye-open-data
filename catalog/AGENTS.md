@@ -30,6 +30,10 @@ made from it, all in ICEYE's bucket `s3://iceye-open-data-catalog` (public,
 | `graphic` | Thumbnail | PNG | |
 | `*-json` | ICEYE product metadata | JSON | One per product |
 | `cphd`, `sicd`, `sidd` | CPHD, SICD and SIDD | binary, NITF | A few scenes only |
+| `coherence`, `interferogram` | Pair coherence and interferogram | GeoTIFF | Tenerife pair items; none of the pair GeoTIFFs is a COG |
+| `cca`, `mtc`, `ccc-<image ids>` | Pair change composites | GeoTIFF | Tenerife pair items; the three-date `ccc` keys name their image ids |
+| `amplitude-<image id>` | Amplitude of one pair scene | GeoTIFF | Tenerife pair items |
+| `thumbnail-cca`, `thumbnail-mtc`, `thumbnail-ccc-<image ids>` | Preview of a change composite | JPEG | Tenerife pair items |
 
 A GeoTIFF gets the COG media type only when rio-cogeo's validator passed it;
 `checksums.parquet` and `cogs.parquet` at the catalog root record, per

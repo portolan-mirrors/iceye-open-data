@@ -632,7 +632,7 @@ COLUMN_NOTES = {
     "geometry": "Scene footprint, WKB, longitude and latitude.",
     "bbox": "Bounding box of the footprint.",
     "links": "Links, absolute in this index: self, root, parent, collection, upstream item (`derived_from`), license.",
-    "assets": "Struct of assets keyed by asset key (`grd-cog`, `slc-cog`, ...; the root agent guide lists them). A key that an item lacks is null.",
+    "assets": "Struct of assets keyed by asset key (`grd-cog`, `coherence`, ...; the root agent guide lists the scene and pair keys). A key that an item lacks is null.",
     "collection": "The collection id.",
     "datetime": "Scene acquisition time (the middle of the collection), UTC. Null on pair items.",
     "start_datetime": "Start of the acquisition, or of the pair's interval, UTC.",
